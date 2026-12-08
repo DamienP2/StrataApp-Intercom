@@ -1,0 +1,26 @@
+[package]
+name = "strata-intercom"
+description = "Strata Intercom : des panels d'ordres virtuels dans le navigateur, reliés à une matrice RTS ODIN en ST 2110-30 (AES67)."
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+rust-version = "1.88"
+
+[dependencies]
+# Les flux son MXL du Core (ST 2110-30 reçus et envoyés).
+strata-mxl = { path = "vendor/strata-mxl" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+mime_guess = "2"
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,98 @@
+// Ce que le serveur d'Intercom donne à l'interface.
+
+export interface Me {
+  user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string };
+  rights: { access: boolean; talk: boolean; setup: boolean };
+  version: string;
+  server: string;
+  timezone: string | null;
+  now: number;
+  cockpit: string | null;
+}
+
+export type KeyKind = 'direct' | 'pl' | 'ifb' | 'tel' | 'grp';
+
+/** Une touche telle que la décrit l'éditeur. */
+export interface KeyDef {
+  alias: string;
+  name: string;
+  kind: KeyKind;
+  targets: string[];
+}
+
+/** Une touche du panel et ses voyants. */
+export interface KeyView extends KeyDef {
+  type: string;
+  talk: boolean;
+  listen: boolean;
+  call: boolean;
+}
+
+export interface Who {
+  number: number;
+  name: string;
+}
+
+export interface PlView {
+  alias: string;
+  name: string;
+  port: number;
+  talk: boolean;
+  listen: boolean;
+  talkers: Who[];
+  listeners: Who[];
+}
+
+export interface CallView {
+  at: number;
+  alias: string;
+  state: 'active' | 'answered' | 'missed';
+  answered: boolean;
+}
+
+export type MatrixState = 'ok' | 'partial' | 'down' | 'off';
+
+export interface PanelState {
+  gone?: boolean;
+  panel: { number: number; name: string; port: number; portName: string };
+  matrix: { name: string; link: string; state: MatrixState };
+  pages: number;
+  perPage: number;
+  keys: (KeyView | null)[];
+  muted: boolean;
+  talking: boolean;
+  reply: { alias: string; at: number; on: boolean; active: boolean } | null;
+  calls: CallView[];
+  partylines: PlView[];
+}
+
+export interface PanelItem {
+  number: number;
+  name: string;
+  port: number;
+  mine: boolean;
+}
+
+export interface Panels {
+  matrix: { name: string; link: string };
+  panels: PanelItem[];
+}
+
+export interface SetupChoices {
+  ports: { number: number; name: string }[];
+  panels: { number: number; name: string }[];
+  partylines: { alias: string; name: string }[];
+  ifbs: { alias: string; name: string }[];
+  pages: number;
+  perPage: number;
+}
+
+export type Cmd =
+  | { op: 'talk'; slot: number; on: boolean }
+  | { op: 'listen'; slot: number; on: boolean }
+  | { op: 'answer'; slot: number }
+  | { op: 'reply'; on: boolean }
+  | { op: 'mute'; on: boolean }
+  | { op: 'allOff' }
+  | { op: 'plTalk'; alias: string; on: boolean }
+  | { op: 'plListen'; alias: string; on: boolean };

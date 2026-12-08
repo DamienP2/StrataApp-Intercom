@@ -1,0 +1,29 @@
+id = "intercom"
+name = "Strata Intercom"
+version = "0.1.0"
+icon = "headset"
+port = 8108
+access = "/strata/access"
+settings = "/strata/settings"
+
+[requires]
+core = ">=0.5.104, <1"
+
+[run]
+command = "bin/strata-intercom"
+
+[[rights]]
+id = "intercom.access"
+group = "Intercom"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "intercom.talk"
+group = "Intercom"
+name = "Parler"
+
+[[rights]]
+id = "intercom.setup"
+group = "Intercom"
+name = "Configurer les panels et les touches"
