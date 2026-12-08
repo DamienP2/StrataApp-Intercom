@@ -1,7 +1,7 @@
 [package]
 name = "strata-intercom"
 description = "Strata Intercom : des panels d'ordres virtuels dans le navigateur, reliés à une matrice RTS ODIN en ST 2110-30 (AES67)."
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "UNLICENSED"
 rust-version = "1.88"
