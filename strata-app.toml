@@ -12,6 +12,25 @@ core = ">=0.5.104, <1"
 [run]
 command = "bin/strata-intercom"
 
+# API, montrée par le Core (Réglages › Intercom › API). Pas de [control] : Intercom n'écoute ni
+# OSC ni TCP. Parler et écouter passent par le WebSocket d'un panel (avec son son), pas par HTTP.
+[api]
+http = "/api"
+
+[[api.commands]]
+id = "panels"
+group = "État"
+name = "Panels"
+description = "Les panels de la personne."
+http = "GET /panels"
+
+[[api.commands]]
+id = "setup"
+group = "État"
+name = "Configuration"
+description = "Ports, panels, lignes et IFB."
+http = "GET /setup"
+
 [[rights]]
 id = "intercom.access"
 group = "Intercom"
