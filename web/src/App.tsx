@@ -124,7 +124,7 @@ function Main({ me }: { me: Me }) {
         end={
           <>
             <Clock tz={me.timezone} />
-            <MatrixPill m={matrix} offline={!online && !!live} />
+            <MatrixPill m={matrix} offline={!online && !!live} audio={live?.audio} />
             {user}
           </>
         }

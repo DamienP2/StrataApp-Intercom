@@ -1,13 +1,13 @@
 id = "intercom"
 name = "Strata Intercom"
-version = "0.1.0"
+version = "0.1.3"
 icon = "headset"
 port = 8108
 access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.104, <1"
+core = ">=0.5.153, <1"
 
 [run]
 command = "bin/strata-intercom"

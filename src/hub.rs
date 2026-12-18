@@ -138,6 +138,8 @@ pub struct Hub {
     version: watch::Sender<u64>,
     /// Les crêtes de chaque entrée (linéaires), à jour dix fois par seconde.
     levels: Mutex<HashMap<In, f32>>,
+    /// Les compteurs du son (retards, trous, blocs manqués), tenus par le moteur.
+    pub fluidity: crate::engine::Fluidity,
 }
 
 /// Maintenant, en ms depuis 1970.
@@ -252,6 +254,7 @@ impl Hub {
             routes: RwLock::new(Arc::new(Routes::default())),
             version: watch::channel(0).0,
             levels: Mutex::new(HashMap::new()),
+            fluidity: Default::default(),
         };
         hub.update(&mut hub.inner.lock().unwrap());
         hub
@@ -510,6 +513,7 @@ impl Hub {
                 "portName": port.map(|p| p.name.clone()).unwrap_or_default(),
             },
             "matrix": { "name": cfg.settings.matrix, "link": cfg.settings.link, "state": inner.matrix.name() },
+            "audio": self.fluidity.view(),
             "pages": PAGES,
             "perPage": KEYS,
             "keys": keys,

@@ -56,6 +56,8 @@ export interface PanelState {
   gone?: boolean;
   panel: { number: number; name: string; port: number; portName: string };
   matrix: { name: string; link: string; state: MatrixState };
+  /** Les compteurs du son, depuis le lancement : blocs en retard, trous, blocs manqués. */
+  audio?: { late: number; holes: number; underruns: number; realtime: boolean };
   pages: number;
   perPage: number;
   keys: (KeyView | null)[];

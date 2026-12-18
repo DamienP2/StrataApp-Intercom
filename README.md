@@ -24,7 +24,14 @@ Navigateur ↔ plugin : WebSocket, PCM 16 bits mono 48 kHz par trames de 10 ms, 
 adaptatif des deux côtés. Annulation d'écho du navigateur en haut-parleur (et lecture baissée
 pendant qu'on parle). Le micro demande HTTPS : passer par le Core.
 
-Plugin ↔ ODIN : les flux audio MXL du Core (`2110/<id>`), mixés toutes les 10 ms.
+Plugin ↔ ODIN : les flux audio MXL du Core (`2110/<id>`), mixés toutes les 10 ms. Chaque bloc
+envoyé est posé à son instant sur l'heure de MXL, à la suite du précédent (`src/pace.rs`,
+`write_at`) : un retard du fil est rattrapé d'un coup, un trou (plus de 200 ms) est écrit en
+silence. Un flux reçu est lu 20 ms derrière ce qui est écrit ; le recul pris sur un à-coup est
+rendu un bloc à la fois, en fondu. Le fil du son passe en `SCHED_FIFO` à `STRATA_RT_PRIORITY`
+quand le Core le permet (`src/rt.rs`) et n'interroge jamais le Core. Compteurs dans l'état d'un
+panel (`audio` : `late`, `holes`, `underruns`, `realtime`), montrés à côté de la matrice quand
+ils ne sont pas nuls. Core 0.5.153 au moins (anneau MXL de 500 ms).
 
 ## Réglages
 

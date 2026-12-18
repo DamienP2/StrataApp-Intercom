@@ -6,19 +6,53 @@
 //! Un flux ST 2110-30 porte plusieurs canaux : chaque port de la ODIN en prend un, à la réception
 //! comme à l'envoi. Un flux envoyé est écrit en entier, du silence sur les canaux sans port.
 //! Sans MXL (développement), les ports se taisent ; les panels se parlent quand même.
+//!
+//! - Chaque bloc écrit vers la ODIN est posé à son instant sur l'heure de MXL, à la suite du
+//!   précédent (`pace::AudioPace`, `write_at`) : un retard du fil est rattrapé d'un coup, un trou
+//!   est écrit en silence. Jamais « écrire à la suite » sans regarder l'heure.
+//! - Le fil du son tourne en temps réel quand le Core le permet (`rt`) et n'interroge jamais le
+//!   Core : un autre fil (`intercom-plan`) lit pour lui les flux et ouvre MXL.
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Arc,
-    time::{Duration, Instant},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 use strata_mxl::{AudioReader, AudioWriter, Mxl, Uuid};
 
 use crate::{
     hub::Matrix,
     mix::{self, Vox, FRAME},
+    pace::{AudioPace, Turn, RATE},
     routing::{In, Out},
-    App,
+    rt, App,
 };
+
+/// Les compteurs du son, cumulés depuis le lancement (dans l'état des panels, `audio`).
+#[derive(Default)]
+pub struct Fluidity {
+    /// Blocs écrits vers la ODIN en retard sur leur instant (rattrapés).
+    pub late: AtomicU64,
+    /// Fois où l'écriture est repartie de maintenant (un silence vers la ODIN).
+    pub holes: AtomicU64,
+    /// Blocs manqués à la lecture d'un flux reçu (un silence de 10 ms dans un port).
+    pub underruns: AtomicU64,
+    /// Le fil du son tourne en temps réel.
+    pub realtime: AtomicBool,
+}
+
+impl Fluidity {
+    pub fn view(&self) -> serde_json::Value {
+        serde_json::json!({
+            "late": self.late.load(Ordering::Relaxed),
+            "holes": self.holes.load(Ordering::Relaxed),
+            "underruns": self.underruns.load(Ordering::Relaxed),
+            "realtime": self.realtime.load(Ordering::Relaxed),
+        })
+    }
+}
 
 /// Combien on lit derrière ce que le Core a écrit : la gigue de la réception (20 ms).
 const MARGIN: u64 = 960;
@@ -41,19 +75,47 @@ pub fn channel(frame: &[f32], chans: usize, c: usize) -> Vec<f32> {
     (0..n).map(|k| frame[k * chans + c]).collect()
 }
 
+/// La marge qu'un flux lu doit garder en trop, au pire moment des cinq dernières secondes, pour
+/// que la lecture se rapproche d'un bloc de ce qui est écrit.
+const SPARE: u64 = MARGIN + FRAME as u64;
+/// Tous les combien de blocs on regarde s'il faut se rapprocher (5 s).
+const SETTLE: u32 = 500;
+
 /// Un flux lu : un bloc à chaque tour, à la suite, un peu derrière ce qui est écrit.
+///
+/// Un bloc pas encore écrit (la gigue de l'écrivain, un à-coup) : du silence ce tour-ci, et la
+/// lecture garde ce recul de plus. Elle le rend ensuite, un bloc à la fois en fondu enchaîné,
+/// quand le flux a de nouveau eu de l'avance pendant cinq secondes : la latence ne reste pas
+/// montée.
 struct FlowIn {
     id: Uuid,
     reader: Option<AudioReader>,
     next: Option<u64>,
     buf: Vec<f32>,
+    /// Le bloc d'après, pour le fondu.
+    ahead: Vec<f32>,
     /// Le bloc de ce tour (entrelacé), s'il y en a un.
     got: bool,
+    /// La plus petite avance du flux sur la lecture depuis `since` blocs.
+    spare: u64,
+    since: u32,
+    /// Blocs manqués alors que le flux arrive.
+    missed: u64,
+}
+
+/// Où lire quand `written` est le dernier échantillon écrit : à la suite (`next`) tant que la
+/// lecture reste à moins de 100 ms de sa place (20 ms derrière l'écrivain), sinon à sa place.
+fn read_from(next: Option<u64>, written: u64) -> u64 {
+    let ideal = written.saturating_sub(MARGIN + FRAME as u64);
+    match next {
+        Some(s) if s.abs_diff(ideal) < 4_800 => s,
+        _ => ideal,
+    }
 }
 
 impl FlowIn {
     fn new(id: Uuid) -> FlowIn {
-        FlowIn { id, reader: None, next: None, buf: Vec::new(), got: false }
+        FlowIn { id, reader: None, next: None, buf: Vec::new(), ahead: Vec::new(), got: false, spare: u64::MAX, since: 0, missed: 0 }
     }
 
     /// Ouvert quand le Core l'écrit, rouvert quand il l'a recréé, fermé quand il a disparu.
@@ -83,21 +145,43 @@ impl FlowIn {
         self.got = false;
         let Some(r) = &self.reader else { return };
         let Some(written) = r.written() else { return };
-        let ideal = written.saturating_sub(MARGIN + FRAME as u64);
-        let start = match self.next {
-            Some(s) if s.abs_diff(ideal) < 4_800 => s,
-            _ => ideal,
-        };
-        if r.read_at(start, FRAME, &mut self.buf) {
-            self.next = Some(start + FRAME as u64);
-            self.got = true;
-        } else {
+        let start = read_from(self.next, written);
+        if !r.read_at(start, FRAME, &mut self.buf) {
+            // Pas encore écrit : ce bloc attend le tour suivant. Compté si le flux arrive.
+            if self.next.is_some() && r.now().abs_diff(written) < 24_000 {
+                self.missed += 1;
+            }
             self.next = Some(start);
+            (self.spare, self.since) = (u64::MAX, 0);
+            return;
         }
+        self.got = true;
+        let mut end = start + FRAME as u64;
+        self.spare = self.spare.min((written + 1).saturating_sub(end));
+        self.since += 1;
+        if self.since >= SETTLE {
+            // Cinq secondes avec au moins un bloc de trop : on le rend, en fondu enchaîné.
+            if self.spare != u64::MAX && self.spare >= SPARE && r.read_at(end, FRAME, &mut self.ahead) {
+                let ch = r.channels.max(1);
+                crossfade(&mut self.buf, &self.ahead, ch);
+                end += FRAME as u64;
+            }
+            (self.spare, self.since) = (u64::MAX, 0);
+        }
+        self.next = Some(end);
     }
 
     fn channels(&self) -> usize {
         self.reader.as_ref().map_or(1, |r| r.channels.max(1))
+    }
+}
+
+/// `a` (entrelacé, `ch` canaux) fondu vers `b` sur toute sa longueur.
+fn crossfade(a: &mut [f32], b: &[f32], ch: usize) {
+    let n = (a.len() / ch.max(1)).max(1);
+    for (k, (x, y)) in a.iter_mut().zip(b).enumerate() {
+        let w = (k / ch.max(1)) as f32 / n as f32;
+        *x = *x * (1.0 - w) + *y * w;
     }
 }
 
@@ -118,10 +202,10 @@ struct Flows {
 }
 
 impl Flows {
-    fn sync(&mut self, app: &App, mxl: Option<&Mxl>) {
+    fn sync(&mut self, app: &App, p: &Planned) {
         let cfg = app.hub.config();
         let s = &cfg.settings;
-        let Some(mxl) = mxl else {
+        let Some(mxl) = p.mxl.as_deref() else {
             self.ins.clear();
             self.outs.clear();
             return;
@@ -140,7 +224,7 @@ impl Flows {
             self.ins.entry(n.clone()).or_insert_with(|| FlowIn::new(id)).check(mxl);
         }
         // Écrits : vers la ODIN, autant de canaux que le flux du Core en a.
-        let flows = app.core.audio_flows();
+        let flows = &p.flows;
         let mut want: HashMap<String, usize> = HashMap::new();
         for p in s.ports.iter().filter(|p| !p.tx.is_empty()) {
             let ch = flows
@@ -189,37 +273,88 @@ impl Flows {
     }
 }
 
-/// Tourne tant qu'Intercom tourne.
+/// Ce que le son lit dans le Core, revu chaque seconde par un autre fil que le sien (une requête
+/// au Core peut attendre plusieurs secondes : jamais dans le fil du son).
+#[derive(Default)]
+struct Planned {
+    mxl: Option<Arc<Mxl>>,
+    flows: Vec<crate::core::AudioFlow>,
+}
+
+fn planner(app: Arc<App>, out: Arc<Mutex<Arc<Planned>>>) {
+    loop {
+        let p = Planned { mxl: app.mxl(), flows: app.core.audio_flows() };
+        *out.lock().unwrap() = Arc::new(p);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// L'échantillon de l'instant `ns`.
+fn sample_at(ns: u64) -> u64 {
+    (ns as u128 * RATE as u128 / 1_000_000_000) as u64
+}
+
+/// Tourne tant qu'Intercom tourne : un bloc de 10 ms à la fois, à son instant sur l'heure de MXL
+/// (sans MXL : l'horloge monotone).
 pub fn run(app: Arc<App>) {
     let hub = &app.hub;
+    let planned: Arc<Mutex<Arc<Planned>>> = Arc::default();
+    {
+        let (a, p) = (app.clone(), planned.clone());
+        std::thread::Builder::new().name("intercom-plan".into()).spawn(move || planner(a, p)).expect("plan thread");
+    }
+    let stats = &hub.fluidity;
+    stats.realtime.store(rt::realtime("Intercom audio"), Ordering::Relaxed);
     let mut flows = Flows::default();
+    let mut plan: Arc<Planned> = Arc::default();
+    let mut pace = AudioPace::new(FRAME as u64, 0);
+    let started = rt::mono_ns();
+    let mut on_mxl = false;
     let mut vox: HashMap<u32, Vox> = HashMap::new();
     let mut peaks: HashMap<In, f32> = HashMap::new();
     let mut out = vec![0f32; FRAME];
-    let mut next = Instant::now();
     let mut tick: u64 = 0;
     loop {
-        next += Duration::from_millis(10);
-        let now = Instant::now();
-        if now > next + Duration::from_millis(50) {
-            // Très en retard (machine chargée, mise en veille) : on repart de maintenant.
-            next = now;
-        } else if next > now {
-            std::thread::sleep(next - now);
+        if plan.mxl.is_some() != on_mxl {
+            on_mxl = plan.mxl.is_some();
+            pace.reset();
         }
+        let now = match &plan.mxl {
+            Some(m) => sample_at(m.now_ns()),
+            None => sample_at(rt::mono_ns() - started),
+        };
+        // Un retard du fil se rattrape d'un coup (les blocs manqués à la suite) ; au-delà de
+        // 200 ms on repart de maintenant, le trou écrit en silence.
+        let (start, gap) = match pace.turn(now) {
+            Turn::Wait(d) => {
+                rt::sleep(d);
+                continue;
+            }
+            Turn::Write { start, silence } => (start, silence),
+        };
         tick += 1;
         if tick % 100 == 1 {
-            let mxl = app.mxl();
-            flows.sync(&app, mxl.as_deref());
-            hub.set_matrix(flows.matrix(&app));
+            let p = planned.lock().unwrap().clone();
+            if !Arc::ptr_eq(&p, &plan) {
+                plan = p;
+                flows.sync(&app, &plan);
+                hub.set_matrix(flows.matrix(&app));
+            }
         }
+        stats.late.store(pace.late(), Ordering::Relaxed);
+        stats.holes.store(pace.holes(), Ordering::Relaxed);
         let cfg = hub.config();
         let s = &cfg.settings;
         let routes = hub.routes();
         let mut bufs: HashMap<In, Vec<f32>> = HashMap::new();
         // Ce que la ODIN envoie, les programmes.
+        let mut missed = 0;
         for f in flows.ins.values_mut() {
             f.read();
+            missed += std::mem::take(&mut f.missed);
+        }
+        if missed > 0 {
+            stats.underruns.fetch_add(missed, Ordering::Relaxed);
         }
         for p in &s.ports {
             if let Some(f) = flows.ins.get(&p.rx).filter(|f| f.got) {
@@ -288,7 +423,11 @@ pub fn run(app: Arc<App>) {
             }
         }
         for (n, o) in flows.outs.iter_mut() {
-            if let Err(e) = o.writer.write_interleaved(&o.buf) {
+            let filled = match gap {
+                0 => Ok(()),
+                g => o.writer.write_at(start - g, &vec![0f32; g as usize * o.channels]),
+            };
+            if let Err(e) = filled.and_then(|_| o.writer.write_at(start, &o.buf)) {
                 if tick.is_multiple_of(500) {
                     tracing::warn!("WARN {n}: {e}");
                 }
@@ -311,5 +450,23 @@ mod tests {
         let u = "6f1c3c38-7f5e-4b8a-9d0e-1a2b3c4d5e6f";
         assert_eq!(flow_uuid(&format!("uuid:{u}")).unwrap().to_string(), u);
         assert_eq!(flow_uuid(""), None);
+    }
+
+    #[test]
+    fn a_read_keeps_its_place_and_gives_back_its_extra_delay_with_a_crossfade() {
+        // À sa place : 20 ms derrière ce qui est écrit ; à la suite tant qu'elle n'en est pas à
+        // plus de 100 ms.
+        assert_eq!(read_from(None, 100_000), 100_000 - 1_440);
+        assert_eq!(read_from(Some(98_000), 100_000), 98_000);
+        assert_eq!(read_from(Some(99_900), 100_000), 99_900);
+        assert_eq!(read_from(Some(90_000), 100_000), 98_560);
+        assert_eq!(read_from(Some(110_000), 100_000), 98_560);
+        // Le fondu : commence sur le premier bloc, finit sur le second, canal par canal.
+        let mut a = vec![1.0f32; 2 * FRAME];
+        let b = vec![0.0f32; 2 * FRAME];
+        crossfade(&mut a, &b, 2);
+        assert_eq!((a[0], a[1]), (1.0, 1.0));
+        assert!((a[FRAME] - 0.5).abs() < 0.01 && a[2 * FRAME - 1] < 0.01);
+        assert!(a.windows(2).all(|w| w[1] <= w[0]));
     }
 }

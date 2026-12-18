@@ -10,7 +10,9 @@ mod core;
 mod engine;
 mod hub;
 mod mix;
+mod pace;
 mod routing;
+mod rt;
 mod strata;
 mod user;
 
