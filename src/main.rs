@@ -88,6 +88,20 @@ impl App {
         Ok(())
     }
 
+    /// Les réglages changés par `f` (true : changés), gardés ; lus et écrits d'un tenant.
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings) -> bool) -> std::io::Result<bool> {
+        let _w = self.write.lock().unwrap();
+        let cfg = self.hub.config();
+        let mut s = cfg.settings.clone();
+        if !f(&mut s) {
+            return Ok(false);
+        }
+        s.clamp();
+        s.save(&self.data_dir)?;
+        self.hub.set_config(s, cfg.keys.clone());
+        Ok(true)
+    }
+
     /// Une touche posée ou effacée, gardée.
     pub fn set_key(&self, panel: u32, slot: usize, key: Option<Key>) -> Result<(), String> {
         let _w = self.write.lock().unwrap();
@@ -185,6 +199,17 @@ async fn main() {
             .name("intercom-audio".into())
             .spawn(move || engine::run(a))
             .expect("audio thread");
+    }
+    {
+        // Ce que chaque port envoie à la matrice : la sortie que le Core lui donne.
+        let a = app.clone();
+        std::thread::Builder::new()
+            .name("intercom-outputs".into())
+            .spawn(move || loop {
+                strata::follow_outputs(&a);
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            })
+            .expect("outputs thread");
     }
     let router = Router::new()
         .route("/strata/access", get(access))

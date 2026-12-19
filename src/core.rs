@@ -1,6 +1,7 @@
 //! Ce qu'Intercom demande au Core, sur la machine (`STRATA_CORE_URL`) : le matériel partagé
 //! (`/api/hardware/shared` : les flux ST 2110-30 reçus et envoyés, le domaine MXL, le PTP), les
-//! sources du serveur (`/api/sources` : un programme pour les IFB), les comptes et les groupes
+//! sources du serveur (`/api/sources` : ce que le Core route sur ses entrées), ses sorties (les
+//! flux ST 2110 envoyés que le Core donne à ses ports), les comptes et les groupes
 //! (`/api/people/shared` : à qui va un panel). Les réponses sont gardées un instant.
 use serde_json::Value;
 use std::{
@@ -13,7 +14,7 @@ type Cached = Option<(Instant, Arc<Value>)>;
 /// L'en-tête qui nomme l'appli auprès du Core (ses quotas de sources s'appliquent alors).
 const APP_HEADER: &str = "X-Strata-App";
 
-fn app_id() -> &'static str {
+pub fn app_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| std::env::var("STRATA_APP_ID").unwrap_or_else(|_| "intercom".into()))
 }
@@ -23,6 +24,7 @@ struct Cache {
     shared: Cached,
     sources: Cached,
     people: Cached,
+    dests: Cached,
 }
 
 pub struct Core {
@@ -39,6 +41,8 @@ pub struct AudioFlow {
     pub label: String,
     pub input: bool,
     pub channels: u32,
+    /// Son groupe (un flux envoyé : la sortie `2110:<groupe>` du Core) ; sans groupe, son id.
+    pub group: String,
 }
 
 impl Core {
@@ -96,6 +100,14 @@ impl Core {
         self.cached(|c| &mut c.people, "/api/people/shared", Duration::from_secs(30))
     }
 
+    /// Les sorties du Core réservées à Intercom, chacune avec le canal (le port) qui l'a prise
+    /// (gardées 2 s).
+    pub fn destinations(&self) -> Result<Vec<Value>, String> {
+        let path = format!("/api/apps/{}/destinations", app_id());
+        let v = self.cached(|c| &mut c.dests, &path, Duration::from_secs(2))?;
+        Ok(v["destinations"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Les flux son ST 2110-30 du Core (reçus et envoyés).
     pub fn audio_flows(&self) -> Vec<AudioFlow> {
         let Ok(v) = self.shared() else { return Vec::new() };
@@ -127,6 +139,7 @@ pub fn audio_flows(shared: &Value) -> Vec<AudioFlow> {
                         label,
                         input: f["direction"] != "output",
                         channels: f["channels"].as_u64().unwrap_or(2).max(1) as u32,
+                        group: f["group"].as_str().filter(|g| !g.is_empty()).unwrap_or(id).to_string(),
                     })
                 })
                 .collect()
@@ -134,21 +147,39 @@ pub fn audio_flows(shared: &Value) -> Vec<AudioFlow> {
         .unwrap_or_default()
 }
 
-/// Les sons des sources du serveur (`/api/sources`) : nom MXL et libellé.
-pub fn source_sounds(sources: &Value) -> Vec<(String, String)> {
-    let mut v = Vec::new();
-    for s in sources["sources"].as_array().into_iter().flatten() {
-        if s["way"] == "out" {
-            continue;
-        }
-        let label = s["label"].as_str().or(s["key"].as_str()).unwrap_or_default();
-        let sounds: Vec<&str> = s["audio"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
-        for (i, a) in sounds.iter().enumerate() {
-            let l = if sounds.len() > 1 { format!("{label} · {}", i + 1) } else { label.to_string() };
-            v.push((a.to_string(), l));
-        }
+/// Le son MXL d'une source du Core routée sur une entrée : son premier son (None : pas de son,
+/// ou pas de telle source).
+pub fn sound_of(sources: &Value, key: &str) -> Option<String> {
+    sources["sources"]
+        .as_array()?
+        .iter()
+        .find(|s| s["key"] == key)?["audio"]
+        .as_array()?
+        .first()?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// La source du Core d'un son MXL réglé (la clé que le Core lit sur l'entrée) ; sinon tel quel.
+pub fn source_of(sources: &Value, sound: &str) -> String {
+    if sound.is_empty() {
+        return String::new();
     }
-    v
+    sources["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["audio"].as_array().is_some_and(|a| a.iter().any(|x| x == sound)))
+        .and_then(|s| s["key"].as_str())
+        .unwrap_or(sound)
+        .to_string()
+}
+
+/// Le son MXL qu'écrit un port pour la sortie ST 2110 que le Core lui donne (`2110:<groupe>`) :
+/// le premier son envoyé de ce groupe.
+pub fn sent_flow<'a>(flows: &'a [AudioFlow], output: &str) -> Option<&'a AudioFlow> {
+    let g = output.strip_prefix("2110:")?;
+    flows.iter().find(|f| !f.input && f.group == g)
 }
 
 #[cfg(test)]
@@ -171,6 +202,15 @@ mod tests {
             { "key": "2110in/pgm", "label": "PGM", "way": "in", "audio": ["2110/pgm-a", "2110/pgm-a2"] },
             { "key": "x", "label": "X", "way": "out", "audio": ["2110/x"] },
         ]});
-        assert_eq!(source_sounds(&s), vec![("2110/pgm-a".into(), "PGM · 1".into()), ("2110/pgm-a2".into(), "PGM · 2".into())]);
+        // Routée par le Core : la clé de la source, son premier son ; et l'inverse.
+        assert_eq!(sound_of(&s, "2110in/pgm").as_deref(), Some("2110/pgm-a"));
+        assert_eq!(sound_of(&s, "absente"), None);
+        assert_eq!(source_of(&s, "2110/pgm-a2"), "2110in/pgm");
+        assert_eq!(source_of(&s, "2110/autre"), "2110/autre");
+        assert_eq!(source_of(&s, ""), "");
+        // La sortie `2110:<groupe>` donnée à un port : le flux son envoyé de ce groupe.
+        assert_eq!(sent_flow(&f, "2110:odin-tx").map(|x| x.name.as_str()), Some("2110/odin-tx"));
+        assert!(sent_flow(&f, "2110:odin-rx").is_none());
+        assert!(sent_flow(&f, "ndi:x").is_none());
     }
 }

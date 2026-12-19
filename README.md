@@ -39,9 +39,14 @@ Dans le Core :
 
 - *Matériel* : déclarer les flux 2110-30 de l'ODIN (réception, préfixe 239.69.x.x) et ceux vers
   l'ODIN (émission), SMPTE A 1 ms, PTPv2 domaine 127.
-- Plugin *Intercom* : **Matrice** (nom, lien, seuil d'appel ; un port par voie de flux, en
-  réception et en émission), **Panels** (port, utilisateur ou groupe), **Lignes** (partylines,
-  IFB), **Touches**.
+- Plugin *Intercom* : **Matrice** (nom, lien, seuil d'appel ; les ports et leur canal reçu et
+  envoyé), **Panels** (port, utilisateur ou groupe), **Lignes** (partylines, IFB et le canal de
+  leur programme), **Touches**.
+- *Flux › Gestion des flux* (seul endroit du routage) : ce que reçoit chaque port et le
+  programme de chaque IFB sont des entrées d'Intercom (onglet Plugins, `/strata/inputs` : le
+  premier son de la source) ; chaque port est un canal de sortie qui prend un flux ST 2110 son
+  envoyé (`/strata/outputs`). *Réglages › Intercom › Flux* les montre en lecture, un lien vers
+  leur ligne. Un flux envoyé ne va qu'à un port.
 
 Dans AZedit, onglet ST-2110-30 : les flux de l'ODIN vers Strata et la réception des flux de
 Strata, puis chaque port 4 fils routé vers les panels et partylines réels.

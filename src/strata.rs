@@ -1,10 +1,13 @@
 //! Ce qu'Intercom dit au Core : ses réglages (`GET/PUT /strata/settings` : la matrice et ses
 //! canaux, les panels, les partylines et les IFB ; les touches dans un onglet qui montre la page
-//! d'Intercom), et le Core qui dit que ses réglages pour Intercom ont changé.
+//! d'Intercom), ses entrées (`/strata/inputs` : ce que chaque port reçoit de la matrice, le
+//! programme de chaque IFB) et ses canaux de sortie (`/strata/outputs` : un par port, le flux
+//! envoyé à la matrice), routés seulement dans le Core (Flux › Gestion des flux), et le Core qui
+//! dit que ses réglages pour Intercom ont changé.
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -14,7 +17,7 @@ use std::sync::Arc;
 use crate::{
     blocking,
     config::{Ifb, PanelDef, Partyline, Port, Settings},
-    core::{source_sounds, AudioFlow},
+    core::{sent_flow, sound_of, source_of},
     user::User,
     ApiResult, App,
 };
@@ -23,18 +26,156 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/strata/settings", get(get_settings).put(put_settings))
         .route("/strata/changed", post(changed))
+        .route("/strata/inputs", get(inputs))
+        .route("/strata/inputs/{id}", put(set_input))
+        .route("/strata/outputs", get(outputs))
 }
 
 async fn changed(State(s): State<Arc<App>>) -> StatusCode {
     s.core.forget();
+    // Une sortie donnée ou reprise à un port : suivie tout de suite.
+    let a = s.clone();
+    let _ = blocking(move || follow_outputs(&a)).await;
     StatusCode::NO_CONTENT
 }
 
-/// Ce que les listes du Core proposent : les flux, les ports, les comptes et les groupes.
+/// Le nom d'un port, pour le Core (« Port 107 · Panel 07 »).
+fn port_name(p: &Port) -> String {
+    if p.name.is_empty() {
+        format!("Port {}", p.number)
+    } else {
+        format!("Port {} · {}", p.number, p.name)
+    }
+}
+
+/// Une entrée : le port dont la matrice envoie le son (`rx<port>`), ou l'IFB dont c'est le
+/// programme (`ifb<n>`, n à partir de 1).
+#[derive(Debug, PartialEq)]
+enum Input {
+    Rx(u32),
+    Program(usize),
+}
+
+fn input_of(id: &str) -> Option<Input> {
+    if let Some(n) = id.strip_prefix("rx") {
+        return n.parse().ok().map(Input::Rx);
+    }
+    let n: usize = id.strip_prefix("ifb")?.parse().ok()?;
+    (n > 0).then(|| Input::Program(n - 1))
+}
+
+/// Les entrées d'Intercom : ce que reçoit chaque port, le programme de chaque IFB ; leur source
+/// est routée dans le Core, Intercom la garde (le son MXL qu'il lit).
+async fn inputs(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+    admin(&me)?;
+    let s2 = s.clone();
+    let sources = blocking(move || s2.core.sources().ok()).await?.map(|v| (*v).clone()).unwrap_or(Value::Null);
+    let cfg = s.hub.config();
+    let set = &cfg.settings;
+    let mut l: Vec<Value> = set
+        .ports
+        .iter()
+        .map(|p| json!({ "id": format!("rx{}", p.number), "name": port_name(p), "source": source_of(&sources, &p.rx), "kinds": ["audio"] }))
+        .collect();
+    l.extend(set.ifbs.iter().enumerate().map(|(i, b)| {
+        let name = if b.name.is_empty() { b.alias.clone() } else { format!("{} · {}", b.alias, b.name) };
+        json!({ "id": format!("ifb{}", i + 1), "name": name, "source": source_of(&sources, &b.program), "kinds": ["audio"] })
+    }));
+    Ok(Json(json!({ "inputs": l })))
+}
+
+#[derive(Deserialize)]
+struct InputPut {
+    #[serde(default)]
+    source: String,
+}
+
+/// Le Core route une source sur une entrée (vide : aucune) : Intercom lit son premier son.
+async fn set_input(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(id): Path<String>,
+    Json(b): Json<InputPut>,
+) -> ApiResult<StatusCode> {
+    admin(&me)?;
+    let which = input_of(&id).ok_or((StatusCode::NOT_FOUND, format!("no such input: {id}")))?;
+    let key = b.source.trim().to_string();
+    let sound = if key.is_empty() {
+        String::new()
+    } else {
+        let s2 = s.clone();
+        let sources = blocking(move || s2.core.sources()).await?.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        sound_of(&sources, &key).ok_or((StatusCode::BAD_REQUEST, format!("no sound in the source {key}")))?
+    };
+    let mut found = false;
+    s.update_settings(|set| {
+        let slot = match which {
+            Input::Rx(n) => set.ports.iter_mut().find(|p| p.number == n).map(|p| &mut p.rx),
+            Input::Program(i) => set.ifbs.get_mut(i).map(|b| &mut b.program),
+        };
+        let Some(slot) = slot else { return false };
+        found = true;
+        let changed = *slot != sound;
+        *slot = sound.clone();
+        changed
+    })
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !found {
+        return Err((StatusCode::NOT_FOUND, format!("no such input: {id}")));
+    }
+    tracing::info!("input {id}: {key:?} ({sound}), routed in the Core by {}", me.name);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Les canaux de sortie : un par port, qui prend une sortie ST 2110 (le flux envoyé à la
+/// matrice), donnée dans le Core. Lus par le Core, depuis la machine.
+async fn outputs(State(s): State<Arc<App>>) -> Json<Value> {
+    let cfg = s.hub.config();
+    let l: Vec<Value> = cfg
+        .settings
+        .ports
+        .iter()
+        .map(|p| json!({ "id": p.number.to_string(), "name": port_name(p), "many": false }))
+        .collect();
+    Json(json!({ "channels": l }))
+}
+
+/// Ce que chaque port écrit vers la matrice (`tx`) : le flux son de la sortie ST 2110 que le Core
+/// lui a donnée ; aucune : rien. Revu toutes les 3 s et quand le Core dit qu'il a changé quelque
+/// chose ; le Core injoignable, rien ne change.
+pub fn follow_outputs(app: &App) {
+    let Ok(listed) = app.core.destinations() else { return };
+    let flows = app.core.audio_flows();
+    let given = |n: u32| -> Option<Option<String>> {
+        let id = n.to_string();
+        let Some(out) = listed.iter().filter(|d| d["channel"].as_str() == Some(id.as_str())).find_map(|d| d["id"].as_str()) else {
+            return Some(None);
+        };
+        // Une sortie donnée dont le flux n'est pas (encore) lu : rien ne change.
+        sent_flow(&flows, out).map(|f| Some(f.name.clone()))
+    };
+    let r = app.update_settings(|set| {
+        let mut changed = false;
+        for p in &mut set.ports {
+            if let Some(tx) = given(p.number) {
+                let tx = tx.unwrap_or_default();
+                if p.tx != tx {
+                    tracing::info!("port {}: sends {tx:?} (given in the Core)", p.number);
+                    p.tx = tx;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    });
+    if let Err(e) = r {
+        tracing::warn!("WARN settings not saved: {e}");
+    }
+}
+
+/// Ce que les listes du Core proposent : les comptes et les groupes.
 #[derive(Default)]
 struct Choices {
-    flows: Vec<AudioFlow>,
-    sounds: Vec<(String, String)>,
     users: Vec<(String, String)>,
     groups: Vec<(String, String)>,
 }
@@ -56,8 +197,6 @@ fn choices(s: &App) -> Choices {
             .collect()
     };
     Choices {
-        flows: s.core.audio_flows(),
-        sounds: s.core.sources().map(|v| source_sounds(&v)).unwrap_or_default(),
         users: list("users", "name"),
         groups: list("groups", "name"),
     }
@@ -81,24 +220,6 @@ fn doc(s: &App, fr: bool, c: &Choices) -> Value {
     let w = |en: &'static str, f: &'static str| if fr { f } else { en };
     let set = s.hub.config().settings.clone();
     let none = || opt("", "—");
-    let rx: Vec<Value> = keep(
-        c.flows.iter().filter(|f| f.input).map(|f| opt(&f.name, format!("{} ({} c.)", f.label, f.channels))).collect(),
-        set.ports.iter().map(|p| p.rx.clone()),
-    );
-    let tx: Vec<Value> = keep(
-        c.flows.iter().filter(|f| !f.input).map(|f| opt(&f.name, format!("{} ({} c.)", f.label, f.channels))).collect(),
-        set.ports.iter().map(|p| p.tx.clone()),
-    );
-    let mut program: Vec<Value> = vec![none()];
-    for f in c.flows.iter().filter(|f| f.input) {
-        program.push(opt(&f.name, &f.label));
-    }
-    for (n, l) in &c.sounds {
-        if !program.iter().any(|o| o["value"] == n.as_str()) {
-            program.push(opt(n, l));
-        }
-    }
-    let program = keep(program, set.ifbs.iter().map(|i| i.program.clone()));
     let mut ports = vec![none()];
     ports.extend(set.ports.iter().map(|p| {
         opt(p.number, if p.name.is_empty() { p.number.to_string() } else { format!("{} · {}", p.number, p.name) })
@@ -138,13 +259,11 @@ fn doc(s: &App, fr: bool, c: &Choices) -> Value {
                         "columns": [
                             col("number", "number", w("Port", "Port")),
                             col("name", "text", w("Name", "Nom")),
-                            sel("rx", w("From the matrix", "Depuis la matrice"), &rx),
-                            col("rxCh", "number", w("Channel", "Canal")),
-                            sel("tx", w("To the matrix", "Vers la matrice"), &tx),
-                            col("txCh", "number", w("Channel", "Canal")),
+                            col("rxCh", "number", w("Rx channel", "Canal reçu")),
+                            col("txCh", "number", w("Tx channel", "Canal envoyé")),
                         ],
                         "value": set.ports.iter().map(|p| json!({
-                            "number": p.number, "name": p.name, "rx": p.rx, "rxCh": p.rx_ch, "tx": p.tx, "txCh": p.tx_ch,
+                            "number": p.number, "name": p.name, "rxCh": p.rx_ch, "txCh": p.tx_ch,
                         })).collect::<Vec<_>>(),
                     }],
                 },
@@ -200,13 +319,12 @@ fn doc(s: &App, fr: bool, c: &Choices) -> Value {
                         "columns": [
                             col("alias", "text", "Alias"),
                             col("name", "text", w("Name", "Nom")),
-                            sel("program", w("Program", "Programme"), &program),
-                            col("programCh", "number", w("Channel", "Canal")),
+                            col("programCh", "number", w("Program channel", "Canal du programme")),
                             sel("port", w("Port", "Port"), &ports),
                             col("dim", "number", w("Dim (dB)", "Baisse (dB)")),
                         ],
                         "value": set.ifbs.iter().map(|l| json!({
-                            "alias": l.alias, "name": l.name, "program": l.program, "programCh": l.program_ch,
+                            "alias": l.alias, "name": l.name, "programCh": l.program_ch,
                             "port": port(l.port), "dim": l.dim,
                         })).collect::<Vec<_>>(),
                     }],
@@ -279,16 +397,20 @@ pub fn apply(set: &mut Settings, values: &Map<String, Value>) {
             "link" => set.link = text(v),
             "vox" => set.vox = num(v).unwrap_or(-40.0) as f32,
             "ports" => {
+                // Ce qu'un port reçoit et envoie est routé dans le Core : gardé, d'après son numéro.
+                let before = std::mem::take(&mut set.ports);
                 set.ports = rows(v)
                     .into_iter()
                     .map(|r| {
                         let g = |k: &str| r.get(k).unwrap_or(&null);
+                        let number = uint(g("number"));
+                        let old = before.iter().find(|p| p.number == number);
                         Port {
-                            number: uint(g("number")),
+                            number,
                             name: text(g("name")),
-                            rx: text(g("rx")),
+                            rx: old.map(|p| p.rx.clone()).unwrap_or_default(),
                             rx_ch: uint(g("rxCh")),
-                            tx: text(g("tx")),
+                            tx: old.map(|p| p.tx.clone()).unwrap_or_default(),
                             tx_ch: uint(g("txCh")),
                         }
                     })
@@ -319,14 +441,19 @@ pub fn apply(set: &mut Settings, values: &Map<String, Value>) {
                     .collect()
             }
             "ifbs" => {
+                // Le programme est routé dans le Core : gardé, d'après l'alias (sinon la place).
+                let before = std::mem::take(&mut set.ifbs);
                 set.ifbs = rows(v)
                     .into_iter()
-                    .map(|r| {
+                    .enumerate()
+                    .map(|(i, r)| {
                         let g = |k: &str| r.get(k).unwrap_or(&null);
+                        let alias = text(g("alias"));
+                        let old = before.iter().find(|b| b.alias == alias).or_else(|| before.get(i));
                         Ifb {
-                            alias: text(g("alias")),
+                            alias,
                             name: text(g("name")),
-                            program: text(g("program")),
+                            program: old.map(|b| b.program.clone()).unwrap_or_default(),
                             program_ch: uint(g("programCh")),
                             port: uint(g("port")),
                             dim: num(g("dim")).unwrap_or(-20.0) as f32,
@@ -357,17 +484,21 @@ mod tests {
 
     #[test]
     fn values_from_the_core() {
-        let mut set = Settings::default();
+        let mut set = Settings {
+            ports: vec![Port { number: 107, rx: "2110/odin-rx".into(), tx: "2110/odin-tx".into(), ..Default::default() }],
+            ifbs: vec![Ifb { alias: "IFB 1".into(), program: "2110/pgm".into(), ..Default::default() }],
+            ..Default::default()
+        };
         let v = json!({
             "matrix": " ODIN 2 ",
             "vox": "-35",
             "ports": [
-                { "number": "107", "name": "Panel 07", "rx": "2110/odin-rx", "rxCh": 1, "tx": "2110/odin-tx", "txCh": "2" },
+                { "number": "107", "name": "Panel 07", "rx": "ignoré", "rxCh": 1, "txCh": "2" },
                 { "number": 108, "name": "Panel 08" },
             ],
             "panels": [{ "number": 7, "name": "Réalisation", "port": "107", "user": "u1", "group": "" }],
             "partylines": [{ "alias": "PL 1", "name": "Réal", "port": "" }],
-            "ifbs": [{ "alias": "IFB 1", "program": "2110/pgm", "programCh": "", "port": "108", "dim": "-15" }],
+            "ifbs": [{ "alias": "IFB 1", "programCh": "", "port": "108", "dim": "-15" }],
         });
         apply(&mut set, v.as_object().unwrap());
         assert_eq!(set.matrix, "ODIN 2");
@@ -378,5 +509,16 @@ mod tests {
         assert_eq!((set.panels[0].port, set.panels[0].user.as_str()), (107, "u1"));
         assert_eq!(set.partylines[0].port, 0);
         assert_eq!((set.ifbs[0].port, set.ifbs[0].program_ch, set.ifbs[0].dim), (108, 1, -15.0));
+        // Routés dans le Core : gardés.
+        assert_eq!((set.ports[0].rx.as_str(), set.ports[0].tx.as_str()), ("2110/odin-rx", "2110/odin-tx"));
+        assert_eq!((set.ports[1].rx.as_str(), set.ifbs[0].program.as_str()), ("", "2110/pgm"));
+    }
+
+    #[test]
+    fn inputs_of_intercom() {
+        assert_eq!(input_of("rx107"), Some(Input::Rx(107)));
+        assert_eq!(input_of("ifb2"), Some(Input::Program(1)));
+        assert_eq!(input_of("ifb0"), None);
+        assert_eq!(input_of("tx107"), None);
     }
 }
