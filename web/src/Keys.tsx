@@ -23,12 +23,14 @@ export function Level({ v }: { v: number }) {
 function Key({ k, slot, canTalk }: { k: KeyView; slot: number; canTalk: boolean }) {
   const lv = useIc((s) => s.lv[slot] ?? 0);
   const I = ICONS[lookOf(k)];
+  const talks = k.canTalk !== false;
+  const listens = k.canListen !== false;
   return (
     <div className={['ic-k', k.talk && 'talk', k.listen && 'listen', k.call && 'call'].filter(Boolean).join(' ')}>
       <PressButton
         className="ic-t"
         on={k.talk}
-        disabled={!canTalk}
+        disabled={!canTalk || !talks}
         onStart={() => send(k.call ? { op: 'answer', slot } : { op: 'talk', slot, on: true })}
         onStop={() => send({ op: 'talk', slot, on: false })}
       >
@@ -38,13 +40,17 @@ function Key({ k, slot, canTalk }: { k: KeyView; slot: number; canTalk: boolean 
         </span>
         {k.name.toUpperCase() !== k.alias.toUpperCase() && <small>{k.name}</small>}
         <em>
-          {k.call ? <Undo2 size={16} /> : <Mic size={16} />}
-          {k.call ? 'Répondre' : k.talk && 'Parle'}
+          {talks && (k.call ? <Undo2 size={16} /> : <Mic size={16} />)}
+          {talks ? (k.call ? 'Répondre' : k.talk && 'Parle') : k.call && 'Appelle'}
         </em>
       </PressButton>
-      <button type="button" className="ic-l" aria-label={`Écouter ${k.alias}`} aria-pressed={k.listen} onClick={() => send({ op: 'listen', slot, on: !k.listen })}>
-        <Headphones size={15} />
-        <Level v={lv} />
+      <button type="button" className="ic-l" aria-label={`Écouter ${k.alias}`} aria-pressed={k.listen} disabled={!listens} onClick={() => send({ op: 'listen', slot, on: !k.listen })}>
+        {listens && (
+          <>
+            <Headphones size={15} />
+            <Level v={lv} />
+          </>
+        )}
       </button>
     </div>
   );
@@ -168,6 +174,8 @@ export function KeysEditor({ panel, keys, perPage, page, choices, onEdit, onDone
                 <span className="ic-ke">
                   <I size={14} />
                   <span />
+                  {k.canTalk === false && <Headphones size={13} aria-label="Écoute seulement" />}
+                  {k.canListen === false && <Mic size={13} aria-label="Parle seulement" />}
                   <button type="button" aria-label={`Supprimer ${k.alias}`} onClick={() => void dropKey(panel, slot, k).then((ok) => ok && onDone?.())}>
                     <Trash2 size={14} />
                   </button>

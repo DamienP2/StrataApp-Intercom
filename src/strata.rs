@@ -181,6 +181,7 @@ fn doc(fr: bool) -> Value {
         page("panels", "Panels", "Panels", "sliders-horizontal", "/panels"),
         page("lignes", "Lines", "Lignes", "activity", "/lignes"),
         page("touches", "Keys", "Touches", "settings", "/touches"),
+        page("liaisons", "Links", "Liaisons", "settings", "/liaisons"),
     ]})
 }
 

@@ -321,7 +321,10 @@ button {
   background: var(--ic-foot);
   color: var(--text-3);
 }
-.ic-l:hover {
+.ic-l:disabled {
+  cursor: default;
+}
+.ic-l:not(:disabled):hover {
   color: var(--text);
 }
 .ic-lv {
@@ -1039,6 +1042,499 @@ input.ic-fd {
 .ic-panels {
   width: 230px;
   flex: none;
+}
+
+/* ---------- Les liaisons ---------- */
+.ic-lk {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--page-bg);
+  --prog: var(--accent);
+}
+.ic-lkh {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 16px 24px 0;
+}
+.ic-lkh .st-segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+}
+.ic-hint {
+  color: var(--text-2);
+}
+.ic-hint b {
+  color: var(--text);
+  font-weight: 600;
+}
+.ic-lkb {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.ic-lks {
+  position: relative;
+  min-height: 100%;
+  min-width: 860px;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.95fr) minmax(0, 1fr);
+  gap: 110px;
+  padding: 16px 24px;
+}
+.ic-lc,
+.ic-lcard {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.ic-lc {
+  padding-bottom: 8px;
+}
+.ic-lc h3 {
+  margin: 0 0 6px;
+  padding: 0 16px;
+  line-height: 41px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.ic-lc h4 {
+  margin: 14px 0 0;
+  padding: 0 16px;
+  line-height: 28px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.ic-lc h4.first {
+  margin-top: 0;
+}
+.ic-lr,
+.ic-lio,
+.ic-lcard header button {
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ic-lr {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px 0 16px;
+}
+.ic-lr.r {
+  padding: 0 16px 0 12px;
+}
+.ic-lr svg {
+  flex: none;
+  color: var(--text-3);
+}
+.ic-lr b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ic-lr small {
+  margin-left: auto;
+  color: var(--text-3);
+  font: 500 11.5px var(--mono);
+}
+.ic-lk :is(.ic-lr, .ic-lio):is(:hover, .on) {
+  background: var(--panel-3);
+}
+.ic-lk :is(.ic-lr, .ic-lio).no {
+  opacity: 0.4;
+}
+.ic-lk :is(.ic-lr, .ic-lio).can .ic-lp {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ic-lp {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-3);
+  background: var(--panel);
+}
+.ic-lp.talk {
+  background: var(--talk);
+  border-color: transparent;
+}
+.ic-lp.listen {
+  background: var(--listen);
+  border-color: transparent;
+}
+.ic-lp.prog {
+  background: var(--prog);
+  border-color: transparent;
+}
+.ic-lm {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.ic-lcard {
+  overflow: hidden;
+  padding-bottom: 6px;
+}
+.ic-lcard header {
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.ic-lcard header button {
+  width: 100%;
+  height: 41px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 14px;
+}
+.ic-lcard header button:hover {
+  background: var(--panel-3);
+}
+.ic-lcard header :is(svg, span) {
+  color: var(--text-3);
+}
+.ic-lcard header :is(b, span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ic-lcard header :is(svg, b) {
+  flex: none;
+}
+.ic-lrow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 14px 0 10px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.ic-lrow small {
+  margin-left: auto;
+  font: 500 12px var(--mono);
+  color: var(--text-3);
+}
+.ic-lrow.two {
+  padding: 0;
+  gap: 0;
+}
+.ic-lio {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+  color: var(--text-2);
+}
+.ic-lio.r {
+  justify-content: flex-end;
+}
+.ic-ls {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+.ic-ls path {
+  fill: none;
+  stroke-width: 2;
+}
+.ic-ls .talk path {
+  stroke: var(--talk);
+}
+.ic-ls .listen path {
+  stroke: var(--listen);
+}
+.ic-ls .prog path {
+  stroke: var(--prog);
+}
+.ic-ls g path.hit {
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.ic-ls g:is(:hover, .hi) path:first-child {
+  stroke-width: 3;
+}
+.ic-ls .dim {
+  opacity: 0.13;
+}
+.ic-ls path.tmp {
+  stroke: var(--accent);
+  stroke-dasharray: 5 4;
+}
+.ic-lks.drag,
+.ic-lks.drag * {
+  cursor: grabbing;
+}
+.ic-lks.drag .ic-ls * {
+  pointer-events: none;
+}
+.ic-lkf {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  height: 46px;
+  padding: 0 12px 0 24px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.ic-lgd {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.ic-lgd span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ic-lgd i {
+  width: 22px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--talk);
+}
+.ic-lgd i.listen {
+  background: var(--listen);
+}
+.ic-lgd i.prog {
+  background: var(--prog);
+}
+.ic-lmw {
+  flex: 1;
+  min-height: 0;
+  margin: 16px 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: auto;
+}
+.ic-lmx {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.ic-lmx th {
+  font-weight: 500;
+  color: var(--text-2);
+}
+.ic-lmx .co {
+  width: 170px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.ic-lmx .g {
+  height: 30px;
+  padding: 0 10px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--panel-2);
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.ic-lmx .v {
+  height: 116px;
+  vertical-align: bottom;
+  border-bottom: 1px solid var(--line);
+}
+.ic-lmx .v span {
+  display: inline-block;
+  max-height: 104px;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  padding-top: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ic-lmx .f {
+  border-left: 1px solid var(--line);
+}
+.ic-lmx .co,
+.ic-lmx tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.ic-lmx tbody th {
+  height: 52px;
+  padding: 0 16px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.ic-lmx tbody th small {
+  margin-right: 10px;
+  color: var(--text-3);
+  font: 500 11.5px var(--mono);
+}
+.ic-lmx td {
+  padding: 0;
+  text-align: center;
+  border-bottom: 1px solid var(--line);
+}
+.ic-lmx td.x {
+  background-image: repeating-linear-gradient(135deg, transparent 0 5px, var(--panel-3) 5px 6px);
+}
+.ic-lmx td.at {
+  background: var(--accent-soft);
+}
+.ic-lmx td span {
+  display: inline-flex;
+  gap: 3px;
+}
+.ic-lmx td button {
+  width: 24px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: var(--panel-3);
+  color: var(--text-3);
+  opacity: 0.55;
+  cursor: pointer;
+}
+.ic-lmx td button:hover {
+  opacity: 1;
+}
+.ic-lmx td button.t {
+  background: var(--talk);
+  color: #fff;
+  opacity: 1;
+}
+.ic-lmx td button.l {
+  background: var(--listen);
+  color: #fff;
+  opacity: 1;
+}
+
+/* Les fenêtres : le libellé à gauche */
+.ic-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ic-form .st-field {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+.ic-form .st-field-label {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.ic-form .st-field > .st-segmented {
+  justify-self: start;
+}
+.ic-form .ic-num,
+.ic-form .ic-ch {
+  align-self: center;
+}
+
+/* Une ligne et ses panels, dans une fenêtre */
+.ic-ro {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+.ic-ro small {
+  margin-left: auto;
+  color: var(--text-3);
+}
+.ic-ro .ic-fd {
+  flex: 1;
+}
+.ic-ro b {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ic-ro .db {
+  min-width: 48px;
+  text-align: right;
+}
+.ic-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ic-chips > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--panel-3);
+  color: var(--text-2);
+  font: 12.5px var(--font);
+}
+.ic-chips button {
+  cursor: pointer;
+}
+.ic-chips button:disabled {
+  cursor: default;
+}
+.ic-chips > .talk {
+  background: var(--talk);
+  color: #fff;
+}
+.ic-chips > .listen {
+  background: var(--listen);
+  color: #fff;
+}
+.ic-chips span button {
+  display: grid;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
 }
 
 /* ---------- Au téléphone ---------- */

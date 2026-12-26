@@ -31,6 +31,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/config", get(config))
         .route("/api/config/levels", get(levels))
         .route("/api/config/matrix", put(put_matrix))
+        .route("/api/config/link", put(put_link))
         .route("/api/config/{what}", post(create))
         .route("/api/config/{what}/{id}", put(change).delete(remove))
         .route("/api/config/panels/{id}/duplicate", post(duplicate))
@@ -59,7 +60,23 @@ fn flow_view(sources: &Value, flows: &[AudioFlow], sound: &str) -> Value {
         .map(str::to_string)
         .or_else(|| flow.map(|f| f.label.clone()))
         .unwrap_or_else(|| sound.to_string());
-    json!({ "label": label, "channels": flow.map_or(0, |f| f.channels) })
+    json!({ "key": key, "label": label, "from": from_of(sources, &key), "channels": flow.map_or(0, |f| f.channels) })
+}
+
+/// D'où vient une source, en court (« 2110 », « NDI »…). Une entrée ST 2110 sans image n'est que du
+/// son pour le Core : c'est sa clé qui le dit.
+fn from_of(sources: &Value, key: &str) -> &'static str {
+    if key.starts_with("2110in/") {
+        return "2110";
+    }
+    let kind = sources["sources"].as_array().into_iter().flatten().find(|s| s["key"] == key).and_then(|s| s["kind"].as_str());
+    match kind {
+        Some("2110") => "2110",
+        Some("sdi") => "SDI",
+        Some("ndi") => "NDI",
+        Some("stream") => "IP",
+        _ => "",
+    }
 }
 
 /// Tout ce que montrent les pages de réglages.
@@ -106,6 +123,12 @@ async fn config(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
             "alias": l.alias, "name": l.name, "program": flow(&l.program), "programCh": l.program_ch, "port": l.port,
             "dim": l.dim, "uses": uses(Target::Ifb(l.alias.clone())),
         })).collect::<Vec<_>>(),
+        "links": set.panels.iter().flat_map(|p| {
+            cfg.keys.links(p.number).into_iter().filter(|(t, _)| set.has(t)).map(|(t, l)| json!({
+                "panel": p.number, "target": t, "talk": l.talk, "listen": l.listen,
+                "groupTalk": l.group_talk, "groupListen": l.group_listen,
+            })).collect::<Vec<_>>()
+        }).collect::<Vec<_>>(),
         "users": names("users"),
         "groups": names("groups"),
     })))
@@ -155,6 +178,34 @@ async fn put_matrix(State(s): State<Arc<App>>, me: User, Json(b): Json<MatrixBod
     })
     .map_err(bad)?;
     tracing::info!("matrix changed by {}", me.name);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct LinkBody {
+    panel: u32,
+    target: Target,
+    talk: bool,
+    listen: bool,
+}
+
+/// Ce qu'un panel peut faire avec une cible (la page Liaisons) : ses touches suivent.
+async fn put_link(State(s): State<Arc<App>>, me: User, Json(b): Json<LinkBody>) -> ApiResult<StatusCode> {
+    admin(&me)?;
+    s.edit(|set, keys| {
+        if set.panel(b.panel).is_none() || !set.has(&b.target) || b.target == Target::Panel(b.panel) {
+            return Err("not found".into());
+        }
+        let name = match &b.target {
+            Target::Port(n) => set.port(*n).map(|p| p.name.clone()),
+            Target::Panel(n) => set.panel(*n).map(|p| p.name.clone()),
+            Target::Pl(a) => set.partyline(a).map(|l| l.name.clone()),
+            Target::Ifb(a) => set.ifb(a).map(|(_, l)| l.name.clone()),
+        };
+        keys.set_link(b.panel, &b.target, b.talk, b.listen, &set.alias_of(&b.target), &name.unwrap_or_default())
+    })
+    .map_err(bad)?;
+    tracing::info!("panel {} and {}: talk {}, listen {}, by {}", b.panel, b.target, b.talk, b.listen, me.name);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -249,16 +300,28 @@ fn put_item(set: &mut Settings, keys: &mut Keys, what: &str, old: Option<&str>, 
             }
         }
         "ifbs" => {
+            // Qui l'interrompt, qui l'écoute (des panels) ; pas dit : rien ne change.
+            let who = |k: &str| -> Result<Option<Vec<u32>>, String> { v.get(k).cloned().map(read).transpose() };
+            let (talkers, listeners) = (who("talkers")?, who("listeners")?);
             let mut l: Ifb = read(v)?;
             l.alias = l.alias.trim().to_string();
             if l.alias.is_empty() {
                 return Err("an alias is needed".into());
             }
             l.program = old.and_then(|o| set.ifb(o)).map(|(_, b)| b.program.clone()).unwrap_or_default();
-            let a = l.alias.clone();
+            let (a, name) = (l.alias.clone(), l.name.clone());
             place(&mut set.ifbs, old.map(str::to_string), l, |x| x.alias.clone())?;
             if let Some(o) = old {
-                follow(keys, Target::Ifb(o.into()), Target::Ifb(a));
+                follow(keys, Target::Ifb(o.into()), Target::Ifb(a.clone()));
+            }
+            let t = Target::Ifb(a);
+            for p in &set.panels {
+                let now = keys.links(p.number).remove(&t).unwrap_or_default();
+                let talk = talkers.as_ref().map_or(now.talk, |x| x.contains(&p.number));
+                let listen = listeners.as_ref().map_or(now.listen, |x| x.contains(&p.number));
+                if (talk, listen) != (now.talk, now.listen) {
+                    keys.set_link(p.number, &t, talk, listen, &set.alias_of(&t), &name)?;
+                }
             }
         }
         _ => return Err("not found".into()),
@@ -426,6 +489,21 @@ mod tests {
     }
 
     #[test]
+    fn an_ifb_says_who_interrupts_and_who_listens() {
+        let (mut s, mut k) = start();
+        let t = Target::Ifb("IFB A".into());
+        // Renommé dans la même fenêtre : les touches suivent, puis les droits.
+        put_item(&mut s, &mut k, "ifbs", Some("IFB 1"), json!({ "alias": "IFB A", "name": "Plateau", "talkers": [2], "listeners": [1] })).unwrap();
+        assert_eq!((k.may(1, &t), k.may(2, &t)), ((false, true), (true, false)));
+        assert_eq!((k.get(2, 0).unwrap().alias.as_str(), k.get(2, 0).unwrap().name.as_str()), ("IFB A", "Plateau"));
+        // Rien de dit : rien ne change.
+        put_item(&mut s, &mut k, "ifbs", Some("IFB A"), json!({ "alias": "IFB A", "port": 101 })).unwrap();
+        assert_eq!((k.may(1, &t), k.may(2, &t)), ((false, true), (true, false)));
+        put_item(&mut s, &mut k, "ifbs", Some("IFB A"), json!({ "alias": "IFB A", "talkers": [], "listeners": [] })).unwrap();
+        assert_eq!(k.uses(&t), 0);
+    }
+
+    #[test]
     fn a_number_or_an_alias_serves_once() {
         let (mut s, mut k) = start();
         assert_eq!(put_item(&mut s, &mut k, "panels", None, json!({ "number": 2 })), Err("already used".into()));
@@ -460,9 +538,9 @@ mod tests {
     fn the_name_of_a_flow() {
         let sources = json!({ "sources": [{ "key": "2110in/a", "label": "ODIN vers 1", "way": "in", "audio": ["2110/a"] }] });
         let flows = [AudioFlow { name: "2110/a".into(), label: "x".into(), input: true, channels: 8, group: "a".into() }];
-        assert_eq!(flow_view(&sources, &flows, "2110/a"), json!({ "label": "ODIN vers 1", "channels": 8 }));
+        assert_eq!(flow_view(&sources, &flows, "2110/a"), json!({ "key": "2110in/a", "label": "ODIN vers 1", "from": "2110", "channels": 8 }));
         assert_eq!(flow_view(&Value::Null, &flows, "2110/a")["label"], "x");
-        assert_eq!(flow_view(&sources, &flows, "2110/b"), json!({ "label": "2110/b", "channels": 0 }));
+        assert_eq!(flow_view(&sources, &flows, "2110/b")["label"], "2110/b");
         assert!(flow_view(&sources, &flows, "").is_null());
     }
 }

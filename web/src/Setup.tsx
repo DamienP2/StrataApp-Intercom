@@ -1,10 +1,10 @@
-// Les réglages, montrés par le Core dans quatre onglets : Matrice (et ses ports), Panels, Lignes
-// (partylines et IFB), Touches. Un clic sur une ligne ouvre sa fenêtre ; chaque fenêtre
+// Les réglages, montrés par le Core dans ses onglets : Matrice (et ses ports), Panels, Lignes
+// (partylines et IFB), Touches ; les Liaisons ont leur fichier (`Links.tsx`). Un clic sur une ligne ouvre sa fenêtre ; chaque fenêtre
 // s'enregistre seule ; toute suppression se confirme. Ce qu'un port reçoit et envoie se relie dans
 // le Core (Routage).
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { Copy, LayoutGrid, Plus, SlidersHorizontal, Trash2, User, Users } from 'lucide-react';
+import { Copy, Headphones, LayoutGrid, Mic, Plus, SlidersHorizontal, Trash2, User, Users, X } from 'lucide-react';
 import { Dropdown, Empty, Field, Modal, TextInput, confirmDialog, openContextMenu, type DropOption } from '@strata/ui';
 import { api } from './api';
 import { KeyEditor } from './KeyEditor';
@@ -167,7 +167,7 @@ function Editor({ title, what, id, body, ok, onRemove, onClose, reload, children
         </>
       }
     >
-      {children}
+      <div className="ic-form">{children}</div>
     </Modal>
   );
 }
@@ -202,7 +202,7 @@ const free = (l: { number: number }[], from: number) => {
   return n;
 };
 
-function useConfig(): [Config | null, () => void] {
+export function useConfig(): [Config | null, () => void] {
   useLevelFeed();
   return usePoll<Config>('/api/config', 3000);
 }
@@ -415,7 +415,7 @@ export function PanelsPage() {
 
 /* ---------- Lignes ---------- */
 
-function LineEditor({ c, l, ...rest }: { c: Config; l: LineDef | null; onClose: () => void; reload: () => void }) {
+export function LineEditor({ c, l, ...rest }: { c: Config; l: LineDef | null; onClose: () => void; reload: () => void }) {
   const [v, set] = useState<LineDef>(l ?? { alias: '', name: '', port: 0, uses: 0 });
   return (
     <Editor title={l?.alias ?? 'Partyline'} what="partylines" id={l?.alias ?? null} body={{ alias: v.alias, name: v.name, port: v.port }} ok={!!v.alias.trim()} onRemove={l ? () => remove('partylines', l.alias, l.alias, l.uses, rest.reload) : undefined} {...rest}>
@@ -433,28 +433,75 @@ function LineEditor({ c, l, ...rest }: { c: Config; l: LineDef | null; onClose: 
 }
 
 /** La baisse du programme quand on parle, en dB ; -60 : coupé. */
-const DIMS = [-6, -10, -15, -20, -30, -40, -60];
-const dimName = (d: number) => (d <= -60 ? 'Coupé' : d >= 0 ? 'Aucune' : `−${Math.abs(d)} dB`);
+export const dimName = (d: number) => (d <= -60 ? 'Coupé' : d >= 0 ? 'Aucune' : `−${Math.abs(d)} dB`);
 
-function IfbEditor({ c, l, ...rest }: { c: Config; l: IfbDef | null; onClose: () => void; reload: () => void }) {
-  const [v, set] = useState<IfbDef>(l ?? { alias: '', name: '', port: 0, uses: 0, program: null, programCh: 1, dim: -20 });
-  const dims = [0, ...DIMS, ...([0, ...DIMS].includes(v.dim) ? [] : [v.dim])].sort((a, b) => b - a);
+/** Des panels en pastilles : × enlève (sauf ceux qu'une touche de groupe donne), + en ajoute. */
+function Chips({ c, look, value, kept, onChange }: { c: Config; look: 'talk' | 'listen'; value: number[]; kept: (n: number) => string | null; onChange: (l: number[]) => void }) {
+  const I = look === 'talk' ? Mic : Headphones;
+  const label = (p: PanelDef) => p.name || `Panel ${two(p.number)}`;
+  const rest = c.panels.filter((p) => !value.includes(p.number));
   return (
-    <Editor title={l?.alias ?? 'IFB'} what="ifbs" id={l?.alias ?? null} body={{ alias: v.alias, name: v.name, programCh: v.programCh || 1, port: v.port, dim: v.dim }} ok={!!v.alias.trim()} onRemove={l ? () => remove('ifbs', l.alias, l.alias, l.uses, rest.reload) : undefined} {...rest}>
+    <div className="ic-chips">
+      {c.panels
+        .filter((p) => value.includes(p.number))
+        .map((p) => {
+          const by = kept(p.number);
+          return (
+            <span key={p.number} className={look} title={by ? `Touche de groupe ${by}` : undefined}>
+              <I size={12} />
+              {label(p)}
+              {!by && (
+                <button type="button" aria-label={`Enlever ${label(p)}`} onClick={() => onChange(value.filter((n) => n !== p.number))}>
+                  <X size={12} />
+                </button>
+              )}
+            </span>
+          );
+        })}
+      {rest.length > 0 && (
+        <button type="button" className="add" aria-label="Ajouter" onClick={(e) => openContextMenu(e, rest.map((p) => ({ label: label(p), onClick: () => onChange([...value, p.number]) })))}>
+          <Plus size={13} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function IfbEditor({ c, l, ...rest }: { c: Config; l: IfbDef | null; onClose: () => void; reload: () => void }) {
+  const [v, set] = useState<IfbDef>(l ?? { alias: '', name: '', port: 0, uses: 0, program: null, programCh: 1, dim: -20 });
+  const mine = c.links.filter((x) => l && x.target === `ifb:${l.alias}`);
+  const [talkers, setTalkers] = useState(mine.filter((x) => x.talk).map((x) => x.panel));
+  const [listeners, setListeners] = useState(mine.filter((x) => x.listen).map((x) => x.panel));
+  const by = (n: number) => mine.find((x) => x.panel === n);
+  return (
+    <Editor title={l?.alias ?? 'IFB'} what="ifbs" id={l?.alias ?? null} body={{ alias: v.alias, name: v.name, programCh: v.programCh || 1, port: v.port, dim: v.dim, talkers, listeners }} ok={!!v.alias.trim()} onRemove={l ? () => remove('ifbs', l.alias, l.alias, l.uses, rest.reload) : undefined} {...rest}>
       <Field label="Alias">
         <TextInput value={v.alias} maxLength={10} onChange={(alias) => set({ ...v, alias })} />
       </Field>
       <Field label="Nom">
         <TextInput value={v.name} maxLength={40} onChange={(name) => set({ ...v, name })} />
       </Field>
-      <Field label="Canal du programme" group>
-        <Channel s={v.program} value={v.programCh} onChange={(programCh) => set({ ...v, programCh })} />
+      <Field label="Programme" group>
+        <div className="ic-ro">
+          {v.program ? <b>{v.program.label}</b> : <span className="ic-off">Non relié</span>}
+          <small>canal</small>
+          <Channel s={v.program} value={v.programCh} onChange={(programCh) => set({ ...v, programCh })} />
+        </div>
+      </Field>
+      <Field label="Baisse" group>
+        <div className="ic-ro">
+          <input type="range" className="ic-fd" aria-label="Baisse" min={-60} max={0} value={v.dim} style={{ ['--v' as string]: `${((v.dim + 60) / 60) * 100}%` }} onChange={(e) => set({ ...v, dim: Number(e.target.value) })} />
+          <b className="db">{dimName(v.dim)}</b>
+        </div>
       </Field>
       <Field label="Oreillette" group>
         <PortPick c={c} value={v.port} none="Aucune" onChange={(port) => set({ ...v, port })} />
       </Field>
-      <Field label="Baisse" group>
-        <Dropdown value={String(v.dim)} options={dims.map((d) => ({ value: String(d), label: dimName(d) }))} onChange={(d) => set({ ...v, dim: Number(d) })} />
+      <Field label="Interrompent" group>
+        <Chips c={c} look="talk" value={talkers} kept={(n) => by(n)?.groupTalk ?? null} onChange={setTalkers} />
+      </Field>
+      <Field label="Écoutent" group>
+        <Chips c={c} look="listen" value={listeners} kept={(n) => by(n)?.groupListen ?? null} onChange={setListeners} />
       </Field>
     </Editor>
   );

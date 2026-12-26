@@ -11,6 +11,7 @@ import { Clock, setServerNow } from './clock';
 import { KeyEditor } from './KeyEditor';
 import { KeyGrid, KeysEditor, PageTabs } from './Keys';
 import { two } from './keylib';
+import { LinksPage } from './Links';
 import { Partylines } from './Partylines';
 import { Phone } from './Phone';
 import { MatrixPill } from './Pill';
@@ -71,7 +72,7 @@ export function App() {
 }
 
 /** Les pages des réglages, montrées par le Core dans ses onglets. */
-const PAGES: Record<string, () => React.ReactNode> = { '/matrice': MatrixPage, '/panels': PanelsPage, '/lignes': LinesPage, '/touches': () => <KeysPage /> };
+const PAGES: Record<string, () => React.ReactNode> = { '/matrice': MatrixPage, '/panels': PanelsPage, '/lignes': LinesPage, '/touches': () => <KeysPage />, '/liaisons': LinksPage };
 
 /** Le panel choisi : celui gardé dans ce navigateur s'il est permis, sinon le sien, sinon le premier. */
 function usePanel(list: Panels | null, talk: boolean): [number | null, (n: number) => void] {

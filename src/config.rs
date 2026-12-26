@@ -337,14 +337,33 @@ impl Kind {
     }
 }
 
-/// Une touche d'un panel : son alias (l'afficheur), son nom, son type, ses cibles.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+/// Une touche d'un panel : son alias (l'afficheur), son nom, son type, ses cibles, et ce qu'elle
+/// permet (parler, écouter ; les deux si rien n'est dit).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Key {
     pub alias: String,
     pub name: String,
     pub kind: Kind,
     pub targets: Vec<Target>,
+    pub can_talk: bool,
+    pub can_listen: bool,
+}
+
+impl Default for Key {
+    fn default() -> Self {
+        Key { alias: String::new(), name: String::new(), kind: Kind::default(), targets: Vec::new(), can_talk: true, can_listen: true }
+    }
+}
+
+/// Ce qu'un panel peut faire avec une cible, toutes ses touches confondues ; `group` : la touche de
+/// groupe qui le lui donne (parler, écouter).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Link {
+    pub talk: bool,
+    pub listen: bool,
+    pub group_talk: Option<String>,
+    pub group_listen: Option<String>,
 }
 
 impl Key {
@@ -377,6 +396,9 @@ impl Key {
         }
         if self.alias.is_empty() {
             return Err("a key needs an alias".into());
+        }
+        if !self.can_talk && !self.can_listen {
+            return Err("a key talks or listens".into());
         }
         Ok(self)
     }
@@ -433,6 +455,75 @@ impl Keys {
     /// Combien de touches, tous panels confondus, joignent cette cible.
     pub fn uses(&self, t: &Target) -> usize {
         self.0.values().flatten().flatten().flatten().filter(|k| k.targets.contains(t)).count()
+    }
+
+    /// Ce que ce panel peut faire avec chacune des cibles de ses touches.
+    pub fn links(&self, panel: u32) -> BTreeMap<Target, Link> {
+        let mut m: BTreeMap<Target, Link> = BTreeMap::new();
+        for k in self.slots(panel).into_iter().flatten() {
+            for t in &k.targets {
+                let l = m.entry(t.clone()).or_default();
+                l.talk |= k.can_talk;
+                l.listen |= k.can_listen;
+                if k.kind == Kind::Grp {
+                    let by = |on: bool, g: &mut Option<String>| {
+                        if on && g.is_none() {
+                            *g = Some(k.alias.clone());
+                        }
+                    };
+                    by(k.can_talk, &mut l.group_talk);
+                    by(k.can_listen, &mut l.group_listen);
+                }
+            }
+        }
+        m
+    }
+
+    /// Peut-il parler à cette cible, l'écouter ? Sans touche qui la joint, oui (répondre à un appel,
+    /// l'onglet Partylines) ; sinon, ce que ses touches permettent.
+    pub fn may(&self, panel: u32, t: &Target) -> (bool, bool) {
+        let mut l = self.slots(panel).into_iter().flatten().filter(|k| k.targets.contains(t)).peekable();
+        if l.peek().is_none() {
+            return (true, true);
+        }
+        l.fold((false, false), |(a, b), k| (a || k.can_talk, b || k.can_listen))
+    }
+
+    /// Règle ce qu'un panel peut faire avec une cible : ses touches vers elle seule ; sans touche,
+    /// une nouvelle (`alias`, `name`) sur la première place libre ; plus rien, elles s'effacent. Ce
+    /// que donne une touche de groupe ne s'enlève pas ici.
+    pub fn set_link(&mut self, panel: u32, t: &Target, talk: bool, listen: bool, alias: &str, name: &str) -> Result<(), String> {
+        let now = self.links(panel).remove(t).unwrap_or_default();
+        if let Some(g) = now.group_talk.as_ref().filter(|_| !talk).or(now.group_listen.as_ref().filter(|_| !listen)) {
+            return Err(format!("given by the group key {g}"));
+        }
+        let mine: Vec<usize> = self
+            .slots(panel)
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.is_some_and(|k| k.kind != Kind::Grp && k.targets.contains(t)))
+            .map(|(i, _)| i)
+            .collect();
+        if mine.is_empty() {
+            // Ce que le groupe donne déjà n'est pas redit.
+            let (can_talk, can_listen) = (talk && now.group_talk.is_none(), listen && now.group_listen.is_none());
+            if !can_talk && !can_listen {
+                return Ok(());
+            }
+            let kind = match t {
+                Target::Pl(_) => Kind::Pl,
+                Target::Ifb(_) => Kind::Ifb,
+                _ => Kind::Direct,
+            };
+            let key = Key { alias: alias.to_uppercase(), name: name.into(), kind, targets: vec![t.clone()], can_talk, can_listen }.check()?;
+            let slot = self.slots(panel).iter().position(Option::is_none).ok_or("no free key")?;
+            return self.set(panel, slot, Some(key));
+        }
+        for i in mine {
+            let key = self.get(panel, i).cloned().map(|k| Key { can_talk: talk, can_listen: listen, ..k });
+            self.set(panel, i, key.filter(|_| talk || listen))?;
+        }
+        Ok(())
     }
 
     /// Échange deux places d'un panel (une touche déplacée sur une place vide, ou sur une autre).
@@ -502,6 +593,7 @@ mod tests {
             name: String::new(),
             kind,
             targets: t.iter().map(|x| x.parse().unwrap()).collect(),
+            ..Default::default()
         };
         assert_eq!(key(Kind::Direct, &["port:1"]).check().unwrap().alias, "dir");
         assert!(key(Kind::Direct, &["pl:A"]).check().is_err());
@@ -509,6 +601,39 @@ mod tests {
         assert!(key(Kind::Tel, &["panel:2"]).check().is_err());
         assert!(key(Kind::Grp, &["port:1", "panel:2", "port:1"]).check().unwrap().targets.len() == 2);
         assert!(key(Kind::Grp, &[]).check().is_err());
+    }
+
+    #[test]
+    fn a_link_is_a_key_and_its_rights() {
+        // Une touche d'avant ces droits : les deux.
+        let k: Key = serde_json::from_str(r#"{"alias":"PL","kind":"pl","targets":["pl:PL 1"]}"#).unwrap();
+        assert!(k.can_talk && k.can_listen);
+        assert!(Key { can_talk: false, can_listen: false, ..k.clone() }.check().is_err());
+        let mut keys = Keys::default();
+        let pl = Target::Pl("PL 1".into());
+        assert_eq!(keys.may(1, &pl), (true, true));
+        keys.set(1, 0, Some(Key { alias: "X".into(), targets: vec![Target::Port(9)], ..Default::default() })).unwrap();
+        // Une nouvelle liaison : la première place libre.
+        keys.set_link(1, &pl, false, true, "pl 1", "Réalisation").unwrap();
+        let k = keys.get(1, 1).unwrap();
+        assert_eq!((k.alias.as_str(), k.kind, k.can_talk, k.can_listen), ("PL 1", Kind::Pl, false, true));
+        assert_eq!(keys.may(1, &pl), (false, true));
+        keys.set_link(1, &pl, true, true, "", "").unwrap();
+        assert_eq!((keys.count(1), keys.may(1, &pl)), (2, (true, true)));
+        // Un groupe la donne aussi : elle ne s'enlève pas d'ici.
+        let grp = Key { alias: "TOUS".into(), kind: Kind::Grp, targets: vec![pl.clone(), Target::Port(9)], can_listen: false, ..Default::default() };
+        keys.set(1, 5, Some(grp)).unwrap();
+        assert_eq!(keys.links(1)[&pl].group_talk.as_deref(), Some("TOUS"));
+        assert_eq!(keys.set_link(1, &pl, false, true, "", ""), Err("given by the group key TOUS".into()));
+        keys.set_link(1, &pl, true, false, "", "").unwrap();
+        assert_eq!(keys.may(1, &pl), (true, false));
+        keys.set(1, 5, None).unwrap();
+        keys.set_link(1, &pl, false, false, "", "").unwrap();
+        assert_eq!(keys.count(1), 1);
+        for i in 0..PAGES * KEYS {
+            keys.set(1, i, Some(Key { alias: "X".into(), targets: vec![Target::Port(9)], ..Default::default() })).unwrap();
+        }
+        assert_eq!(keys.set_link(1, &pl, true, true, "PL 1", ""), Err("no free key".into()));
     }
 
     #[test]

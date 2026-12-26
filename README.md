@@ -12,10 +12,14 @@ dans AZedit.
 - **Colonne** : répondre au dernier appelant, ce qui est en cours toutes pages confondues (à
   couper d'un clic), journal des appels, micro (vumètre), volume, casque ou haut-parleur, écoutes
   off, couper micro.
-- **Partylines** : parler et écouter sur chaque ligne, qui y est.
+- **Partylines** : parler et écouter sur chaque ligne, qui y est ; si une touche du panel la joint,
+  selon ce qu'elle permet.
 - **Modifier** (droit de configurer) : glisser un panel, un port, une partyline ou un IFB sur une
   case, déplacer une touche (d'une page à l'autre aussi), cliquer pour la régler.
 - **Téléphone** : bandeau d'appel, pages, touches sur 2 colonnes, volume, casque, couper micro.
+
+Une touche permet de parler, d'écouter, ou les deux (`canTalk`, `canListen` ; pas dit : les deux).
+Un droit retiré coupe tout de suite, et le micro ne se rouvre pas quand il revient.
 
 Une touche déplacée garde sa parole et son écoute ; remplacée ou supprimée, elle est coupée.
 
@@ -52,8 +56,12 @@ Dans le Core :
     port) ;
   - **Lignes** : partylines et IFB ;
   - **Touches** : les touches de chaque panel ; « Copier vers… » un autre panel (sauf la touche qui
-    viserait ce panel).
-- *Routage* (seul endroit des liaisons) : ce que reçoit chaque port (du son ST 2110 seulement) et
+    viserait ce panel) ;
+  - **Liaisons** (`web/src/Links.tsx`) : qui parle à quoi, qui écoute quoi, en liens (IFB ou
+    partylines) ou en matrice. Une liaison est une touche du panel et ses droits : en ajouter une
+    pose une touche sur la première place libre, la retirer l'efface. Ce que donne une touche de
+    groupe se règle dans Touches.
+- *Routage* (seul endroit où relier Intercom au reste) : ce que reçoit chaque port (du son ST 2110 seulement) et
   le programme de chaque IFB sont des entrées d'Intercom (`/strata/inputs`) ; chaque port est un
   canal de sortie qui prend une sortie ST 2110 son (`/strata/outputs`). Une sortie ne va qu'à un
   port.

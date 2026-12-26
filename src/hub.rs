@@ -157,11 +157,12 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Les cibles d'une touche.
-fn targets_of(cfg: &Config, panel: u32, slots: &BTreeSet<usize>) -> Vec<Target> {
+/// Les cibles des touches allumées qui le permettent encore (`can` : parler ou écouter).
+fn targets_of(cfg: &Config, panel: u32, slots: &BTreeSet<usize>, can: fn(&Key) -> bool) -> Vec<Target> {
     slots
         .iter()
         .filter_map(|s| cfg.key(panel, *s))
+        .filter(|k| can(k))
         .flat_map(|k| k.targets.iter().cloned())
         .collect()
 }
@@ -182,10 +183,10 @@ fn lives(cfg: &Config, inner: &Inner) -> Vec<PanelLive> {
             let rt = inner.panels.get(&def.number).unwrap_or(&empty);
             let mut talks = Vec::new();
             let mut listens = Vec::new();
-            for t in targets_of(cfg, def.number, &rt.talk).into_iter().chain(rt.talk_x.iter().cloned()) {
+            for t in targets_of(cfg, def.number, &rt.talk, |k| k.can_talk).into_iter().chain(rt.talk_x.iter().cloned()) {
                 push_unique(&mut talks, t);
             }
-            for t in targets_of(cfg, def.number, &rt.listen).into_iter().chain(rt.listen_x.iter().cloned()) {
+            for t in targets_of(cfg, def.number, &rt.listen, |k| k.can_listen).into_iter().chain(rt.listen_x.iter().cloned()) {
                 push_unique(&mut listens, t);
             }
             if rt.reply {
@@ -194,8 +195,9 @@ fn lives(cfg: &Config, inner: &Inner) -> Vec<PanelLive> {
                     push_unique(&mut listens, c.from.clone());
                 }
             }
-            talks.retain(|t| cfg.settings.has(t) && *t != Target::Panel(def.number));
-            listens.retain(|t| cfg.settings.has(t) && *t != Target::Panel(def.number));
+            let here = |t: &Target| cfg.settings.has(t) && *t != Target::Panel(def.number);
+            talks.retain(|t| here(t) && cfg.keys.may(def.number, t).0);
+            listens.retain(|t| here(t) && cfg.keys.may(def.number, t).1);
             PanelLive { number: def.number, home: def.port, talks, listens, muted: rt.muted }
         })
         .collect()
@@ -327,6 +329,12 @@ impl Hub {
         for (n, rt) in inner.panels.iter_mut() {
             rt.talk = follow(&old, &cfg, *n, &rt.talk);
             rt.listen = follow(&old, &cfg, *n, &rt.listen);
+            // Un droit retiré coupe pour de bon : redonné, il ne rouvre pas le micro tout seul.
+            rt.talk.retain(|s| cfg.key(*n, *s).is_some_and(|k| k.can_talk));
+            rt.listen.retain(|s| cfg.key(*n, *s).is_some_and(|k| k.can_listen));
+            rt.talk_x.retain(|t| cfg.keys.may(*n, t).0);
+            rt.listen_x.retain(|t| cfg.keys.may(*n, t).1);
+            rt.reply &= rt.calls.front().is_some_and(|c| cfg.keys.may(*n, &c.from).0);
         }
         self.update(&mut inner);
     }
@@ -429,6 +437,20 @@ impl Hub {
             }
         }
         let key = |slot: usize| cfg.key(panel, slot).ok_or_else(|| "no such key".to_string());
+        // Ce que permettent ses touches.
+        let may = |t: &Target| cfg.keys.may(panel, t);
+        let allowed = match &cmd {
+            Cmd::Talk { slot, on: true } | Cmd::Answer { slot } => key(*slot)?.can_talk,
+            Cmd::Listen { slot, on: true } => key(*slot)?.can_listen,
+            Cmd::PlTalk { alias, on: true } => may(&Target::Pl(alias.clone())).0,
+            Cmd::PlListen { alias, on: true } => may(&Target::Pl(alias.clone())).1,
+            Cmd::TargetTalk { target, on: true } => may(target).0,
+            Cmd::TargetListen { target, on: true } => may(target).1,
+            _ => true,
+        };
+        if !allowed {
+            return Err("this key does not allow it".into());
+        }
         let mut inner = self.inner.lock().unwrap();
         let rt = inner.panels.entry(panel).or_default();
         match cmd {
@@ -452,11 +474,17 @@ impl Hub {
                 let k = key(slot)?;
                 rt.talk.insert(slot);
                 // Un port, une partyline, un IFB : on l'entend aussi (un panel s'entend déjà).
-                if k.targets.iter().any(|t| !matches!(t, Target::Panel(_))) {
+                if k.can_listen && k.targets.iter().any(|t| !matches!(t, Target::Panel(_))) {
                     rt.listen.insert(slot);
                 }
             }
-            Cmd::Reply { on } => rt.reply = on && !rt.calls.is_empty(),
+            Cmd::Reply { on } => {
+                let ok = rt.calls.front().is_some_and(|c| may(&c.from).0);
+                if on && !ok && !rt.calls.is_empty() {
+                    return Err("this key does not allow it".into());
+                }
+                rt.reply = on && ok;
+            }
             Cmd::Mute { on } => rt.muted = on,
             Cmd::AllOff => {
                 rt.listen.clear();
@@ -536,11 +564,13 @@ impl Hub {
                     "kind": k.kind,
                     "type": k.kind.label(),
                     "targets": k.targets,
+                    "canTalk": k.can_talk,
+                    "canListen": k.can_listen,
                     // Allumés quand toutes ses cibles le sont (une touche de groupe aussi).
-                    "talk": rt.talk.contains(&slot)
-                        || (!k.targets.is_empty() && k.targets.iter().all(|t| me.talks.contains(t))),
-                    "listen": rt.listen.contains(&slot)
-                        || (!k.targets.is_empty() && k.targets.iter().all(|t| me.listens.contains(t))),
+                    "talk": k.can_talk && (rt.talk.contains(&slot)
+                        || (!k.targets.is_empty() && k.targets.iter().all(|t| me.talks.contains(t)))),
+                    "listen": k.can_listen && (rt.listen.contains(&slot)
+                        || (!k.targets.is_empty() && k.targets.iter().all(|t| me.listens.contains(t)))),
                     "call": k.targets.iter().any(|t| calling.contains(&t)),
                 }),
             })
@@ -562,7 +592,10 @@ impl Hub {
                     .filter(|p| p.listens.contains(&t))
                     .map(|p| json!({ "number": p.number, "name": name_of(p.number) }))
                     .collect();
+                let can = cfg.keys.may(panel, &t);
                 json!({
+                    "canTalk": can.0,
+                    "canListen": can.1,
                     "alias": pl.alias,
                     "name": pl.name,
                     "port": pl.port,
@@ -594,7 +627,10 @@ impl Hub {
         let active: Vec<Value> = on
             .into_iter()
             .map(|t| {
+                let can = cfg.keys.may(panel, t);
                 json!({
+                    "canTalk": can.0,
+                    "canListen": can.1,
                     "target": t,
                     "alias": caller_alias(&cfg, panel, t),
                     "talk": me.talks.contains(t),
@@ -603,7 +639,10 @@ impl Hub {
             })
             .collect();
         let reply = rt.calls.front().map(|c| {
-            json!({ "alias": c.alias, "at": c.at, "on": rt.reply, "active": c.state == CallState::Active })
+            json!({
+                "alias": c.alias, "at": c.at, "on": rt.reply, "active": c.state == CallState::Active,
+                "can": cfg.keys.may(panel, &c.from).0,
+            })
         });
         let port = cfg.settings.port(def.port);
         json!({
@@ -731,6 +770,42 @@ mod tests {
         keys.set(7, 1, Some(Key { alias: "X".into(), targets: vec![Target::Port(107)], ..Default::default() })).unwrap();
         h.set_config(cfg.settings.clone(), keys);
         assert!(h.view(7)["active"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_key_that_only_listens_never_opens_the_mic() {
+        let h = hub();
+        let cfg = h.config();
+        let set = |talk: bool, listen: bool| {
+            let mut keys = h.config().keys.clone();
+            for t in [Target::Pl("PL 1".into()), Target::Port(1)] {
+                keys.set_link(7, &t, talk, listen, "", "").unwrap();
+            }
+            h.set_config(cfg.settings.clone(), keys);
+        };
+        let pl = || Cmd::PlTalk { alias: "PL 1".into(), on: true };
+        h.command(7, pl(), true).unwrap();
+        h.command(7, Cmd::Talk { slot: 0, on: true }, true).unwrap();
+        h.command(7, Cmd::Listen { slot: 0, on: true }, true).unwrap();
+        // Le droit retiré pendant qu'il parle : coupé, l'écoute reste.
+        set(false, true);
+        assert!(h.routes().of(routing::Out::Tx(1)).is_none());
+        let v = h.view(7);
+        assert_eq!((key(&v, 0), v["keys"][0]["canTalk"].as_bool()), ((false, true, false), Some(false)));
+        for c in [pl(), Cmd::Talk { slot: 0, on: true }, Cmd::Answer { slot: 0 }, Cmd::TargetTalk { target: Target::Port(1), on: true }] {
+            assert!(h.command(7, c, true).is_err());
+        }
+        // Rendu : le micro ne se rouvre pas tout seul.
+        set(true, true);
+        assert!(h.routes().of(routing::Out::Tx(1)).is_none());
+        assert!(!h.view(7)["partylines"][0]["talk"].as_bool().unwrap());
+        // Répondre à qui on ne peut pas parler : non.
+        let mut keys = h.config().keys.clone();
+        keys.set_link(7, &Target::Panel(8), false, true, "", "").unwrap();
+        h.set_config(cfg.settings.clone(), keys);
+        h.command(8, Cmd::Talk { slot: 0, on: true }, true).unwrap();
+        assert_eq!(h.view(7)["reply"]["can"], false);
+        assert!(h.command(7, Cmd::Reply { on: true }, true).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // Régler une touche (droit `intercom.setup`) : son alias, son nom, son type et sa cible (un port de
 // la matrice, un panel, une partyline, un IFB ; plusieurs pour un groupe).
 import { useState } from 'react';
+import { Headphones, Mic } from 'lucide-react';
 import { Dropdown, Field, Modal, TextInput, toast, type DropOption } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
@@ -51,6 +52,8 @@ export function KeyEditor({ panel, slot, current, onClose, onDone }: { panel: nu
   const [c] = usePoll<SetupChoices>('/api/setup', 60_000);
   const [k, setK] = useState<KeyDef>(current ?? { alias: '', name: '', kind: 'direct', targets: [] });
   const [busy, setBusy] = useState(false);
+  const talks = k.canTalk !== false;
+  const listens = k.canListen !== false;
   const save = async (key: KeyDef) => {
     setBusy(true);
     try {
@@ -91,36 +94,50 @@ export function KeyEditor({ panel, slot, current, onClose, onDone }: { panel: nu
         </>
       }
     >
-      <Field label="Type" group>
-        <div className="st-segmented">
-          {KINDS.map(([v, l]) => (
-            <button key={v} type="button" className={k.kind === v ? 'on' : ''} onClick={() => setK({ ...k, kind: v, targets: v === 'grp' ? k.targets : k.targets.slice(0, 1).filter((t) => c && targets(c, v, panel).some((o) => o.value === t)) })}>
-              {l}
-            </button>
-          ))}
-        </div>
-      </Field>
-      {k.kind === 'grp' ? (
-        <Field label="Cibles" group>
-          <div className="ic-picks">
-            {opts.map((o) => (
-              <button key={o.value} type="button" className={`ic-pick${k.targets.includes(o.value) ? ' on' : ''}`} onClick={() => toggle(o.value)}>
-                {o.label}
+      <div className="ic-form">
+        <Field label="Type" group>
+          <div className="st-segmented">
+            {KINDS.map(([v, l]) => (
+              <button key={v} type="button" className={k.kind === v ? 'on' : ''} onClick={() => setK({ ...k, kind: v, targets: v === 'grp' ? k.targets : k.targets.slice(0, 1).filter((t) => c && targets(c, v, panel).some((o) => o.value === t)) })}>
+                {l}
               </button>
             ))}
           </div>
         </Field>
-      ) : (
-        <Field label="Cible" group>
-          <Dropdown value={k.targets[0] ?? ''} options={opts} onChange={pick} placeholder="—" />
+        {k.kind === 'grp' ? (
+          <Field label="Cibles" group>
+            <div className="ic-picks">
+              {opts.map((o) => (
+                <button key={o.value} type="button" className={`ic-pick${k.targets.includes(o.value) ? ' on' : ''}`} onClick={() => toggle(o.value)}>
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </Field>
+        ) : (
+          <Field label="Cible" group>
+            <Dropdown value={k.targets[0] ?? ''} options={opts} onChange={pick} placeholder="—" />
+          </Field>
+        )}
+        <Field label="Permet" group>
+          <div className="ic-chips">
+            <button type="button" className={talks ? 'talk' : ''} aria-pressed={talks} disabled={talks && !listens} onClick={() => setK({ ...k, canTalk: !talks })}>
+              <Mic size={12} />
+              Parler
+            </button>
+            <button type="button" className={listens ? 'listen' : ''} aria-pressed={listens} disabled={listens && !talks} onClick={() => setK({ ...k, canListen: !listens })}>
+              <Headphones size={12} />
+              Écouter
+            </button>
+          </div>
         </Field>
-      )}
-      <Field label="Alias">
-        <TextInput value={k.alias} maxLength={10} onChange={(v) => setK({ ...k, alias: v.toUpperCase() })} />
-      </Field>
-      <Field label="Nom">
-        <TextInput value={k.name} maxLength={40} onChange={(v) => setK({ ...k, name: v })} />
-      </Field>
+        <Field label="Alias">
+          <TextInput value={k.alias} maxLength={10} onChange={(v) => setK({ ...k, alias: v.toUpperCase() })} />
+        </Field>
+        <Field label="Nom">
+          <TextInput value={k.name} maxLength={40} onChange={(v) => setK({ ...k, name: v })} />
+        </Field>
+      </div>
     </Modal>
   );
 }

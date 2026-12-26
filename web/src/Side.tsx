@@ -78,7 +78,7 @@ export function ReplyButton({ st, canTalk }: { st: PanelState; canTalk: boolean 
   const r = st.reply;
   const ringing = !!r && r.active && !st.calls[0]?.answered;
   return (
-    <PressButton className={`ic-reply${r?.on ? ' talk' : ringing ? ' call' : ''}`} on={!!r?.on} disabled={!r || !canTalk} onStart={() => send({ op: 'reply', on: true })} onStop={() => send({ op: 'reply', on: false })}>
+    <PressButton className={`ic-reply${r?.on ? ' talk' : ringing ? ' call' : ''}`} on={!!r?.on} disabled={!r?.can || !canTalk} onStart={() => send({ op: 'reply', on: true })} onStop={() => send({ op: 'reply', on: false })}>
       {r?.on ? <Mic size={22} /> : <Undo2 size={22} />}
       <span>
         <small>{r?.on ? 'Parle' : 'Répondre'}</small>
@@ -112,10 +112,10 @@ function Active({ st, canTalk }: { st: PanelState; canTalk: boolean }) {
           {st.active.map((a) => (
             <div key={a.target}>
               <b>{a.alias}</b>
-              <PressButton className={a.talk ? 't' : ''} on={a.talk} disabled={!canTalk} title={`Parler à ${a.alias}`} onStart={() => send({ op: 'targetTalk', target: a.target, on: true })} onStop={() => send({ op: 'targetTalk', target: a.target, on: false })}>
+              <PressButton className={a.talk ? 't' : ''} on={a.talk} disabled={!canTalk || !a.canTalk} title={`Parler à ${a.alias}`} onStart={() => send({ op: 'targetTalk', target: a.target, on: true })} onStop={() => send({ op: 'targetTalk', target: a.target, on: false })}>
                 <Mic size={14} />
               </PressButton>
-              <button type="button" className={a.listen ? 'l' : ''} title={`Écouter ${a.alias}`} aria-pressed={a.listen} onClick={() => send({ op: 'targetListen', target: a.target, on: !a.listen })}>
+              <button type="button" className={a.listen ? 'l' : ''} title={`Écouter ${a.alias}`} aria-pressed={a.listen} disabled={!a.canListen} onClick={() => send({ op: 'targetListen', target: a.target, on: !a.listen })}>
                 <Headphones size={14} />
               </button>
             </div>

@@ -18,6 +18,9 @@ export interface KeyDef {
   name: string;
   kind: KeyKind;
   targets: string[];
+  /** Ce qu'elle permet ; pas dit : les deux. */
+  canTalk?: boolean;
+  canListen?: boolean;
 }
 
 /** Une touche du panel et ses voyants. */
@@ -34,6 +37,8 @@ export interface Who {
 }
 
 export interface PlView {
+  canTalk: boolean;
+  canListen: boolean;
   alias: string;
   name: string;
   port: number;
@@ -63,9 +68,9 @@ export interface PanelState {
   keys: (KeyView | null)[];
   muted: boolean;
   talking: boolean;
-  reply: { alias: string; at: number; on: boolean; active: boolean } | null;
+  reply: { alias: string; at: number; on: boolean; active: boolean; can: boolean } | null;
   /** À qui il parle, qui il écoute, toutes pages confondues. */
-  active: { target: string; alias: string; talk: boolean; listen: boolean }[];
+  active: { target: string; alias: string; talk: boolean; listen: boolean; canTalk: boolean; canListen: boolean }[];
   calls: CallView[];
   partylines: PlView[];
 }
@@ -103,8 +108,8 @@ export type Cmd =
   | { op: 'plTalk'; alias: string; on: boolean }
   | { op: 'plListen'; alias: string; on: boolean };
 
-/** Un son routé dans le Core ; `channels` 0 : pas su. */
-export type Sound = { label: string; channels: number } | null;
+/** Un son routé dans le Core ; `channels` 0 : pas su ; `from` : son type (2110, SDI…). */
+export type Sound = { key: string; label: string; from: string; channels: number } | null;
 
 export interface PortDef {
   number: number;
@@ -137,6 +142,15 @@ export interface IfbDef extends LineDef {
   programCh: number;
   dim: number;
 }
+/** Ce qu'un panel peut faire avec une cible ; `group…` : la touche de groupe qui le lui donne. */
+export interface LinkDef {
+  panel: number;
+  target: string;
+  talk: boolean;
+  listen: boolean;
+  groupTalk: string | null;
+  groupListen: string | null;
+}
 export interface Config {
   matrix: string;
   link: string;
@@ -145,6 +159,7 @@ export interface Config {
   panels: PanelDef[];
   partylines: LineDef[];
   ifbs: IfbDef[];
+  links: LinkDef[];
   users: { id: string; name: string }[];
   groups: { id: string; name: string }[];
 }
