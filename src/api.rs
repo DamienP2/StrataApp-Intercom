@@ -129,7 +129,7 @@ async fn set_key(
         }
         None => None,
     };
-    s.set_key(n, slot, key).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    s.edit(|_, keys| keys.set(n, slot, key)).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     tracing::info!("key {slot} of panel {n} changed by {}", me.name);
     Ok(Json(json!({ "ok": true })))
 }
@@ -150,7 +150,8 @@ async fn ws(State(s): State<Arc<App>>, me: User, Query(q): Query<WsQuery>, up: W
     let can_talk = me.can("intercom.talk");
     let panel = q.panel;
     tracing::info!("{} opens panel {panel}", me.name);
-    up.on_upgrade(move |socket| session(s, socket, panel, can_talk))
+    let who = if me.display.is_empty() { me.name } else { me.display };
+    up.on_upgrade(move |socket| session(s, socket, panel, can_talk, who))
 }
 
 fn text(t: &str, mut v: Value) -> Message {
@@ -161,8 +162,8 @@ fn text(t: &str, mut v: Value) -> Message {
 }
 
 /// Un navigateur sur un panel, jusqu'à ce qu'il se ferme.
-async fn session(s: Arc<App>, mut socket: WebSocket, panel: u32, can_talk: bool) {
-    let (client, mut audio) = s.hub.join(panel);
+async fn session(s: Arc<App>, mut socket: WebSocket, panel: u32, can_talk: bool, who: String) {
+    let (client, mut audio) = s.hub.join(panel, &who);
     let mut ver = s.hub.subscribe();
     let mut levels = tokio::time::interval(Duration::from_millis(100));
     levels.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

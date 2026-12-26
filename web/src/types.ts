@@ -64,6 +64,8 @@ export interface PanelState {
   muted: boolean;
   talking: boolean;
   reply: { alias: string; at: number; on: boolean; active: boolean } | null;
+  /** À qui il parle, qui il écoute, toutes pages confondues. */
+  active: { target: string; alias: string; talk: boolean; listen: boolean }[];
   calls: CallView[];
   partylines: PlView[];
 }
@@ -96,5 +98,53 @@ export type Cmd =
   | { op: 'reply'; on: boolean }
   | { op: 'mute'; on: boolean }
   | { op: 'allOff' }
+  | { op: 'targetTalk'; target: string; on: boolean }
+  | { op: 'targetListen'; target: string; on: boolean }
   | { op: 'plTalk'; alias: string; on: boolean }
   | { op: 'plListen'; alias: string; on: boolean };
+
+/** Un son routé dans le Core ; `channels` 0 : pas su. */
+export type Sound = { label: string; channels: number } | null;
+
+export interface PortDef {
+  number: number;
+  name: string;
+  rx: Sound;
+  rxCh: number;
+  tx: Sound;
+  txCh: number;
+  /** Les touches qui le joignent. */
+  uses: number;
+}
+export interface PanelDef {
+  number: number;
+  name: string;
+  port: number;
+  user: string;
+  group: string;
+  keys: number;
+  open: string[];
+  uses: number;
+}
+export interface LineDef {
+  alias: string;
+  name: string;
+  port: number;
+  uses: number;
+}
+export interface IfbDef extends LineDef {
+  program: Sound;
+  programCh: number;
+  dim: number;
+}
+export interface Config {
+  matrix: string;
+  link: string;
+  vox: number;
+  ports: PortDef[];
+  panels: PanelDef[];
+  partylines: LineDef[];
+  ifbs: IfbDef[];
+  users: { id: string; name: string }[];
+  groups: { id: string; name: string }[];
+}

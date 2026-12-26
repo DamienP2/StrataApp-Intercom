@@ -1,17 +1,23 @@
 # Strata Intercom
 
-Des panels d'ordres virtuels reliés à une matrice RTS ODIN en ST 2110-30 / AES67, dans le
-navigateur (poste et téléphone). Chaque panel a son port 4 fils sur l'ODIN : un flux 2110-30
-ODIN → Strata, un flux Strata → ODIN. Les touches (DIR, PROD, CAM…, partylines, IFB, groupes)
-sont réglées dans le plugin, pas dans AZedit.
+Des panels d'ordres virtuels reliés à une matrice RTS ODIN en ST 2110-30, dans le navigateur
+(poste et téléphone). Vers la matrice, uniquement du ST 2110-30 : une passerelle 2110 ↔ Dante fait
+le lien avec son réseau OMNEO. Chaque panel a son port 4 fils sur l'ODIN : un flux reçu, un flux
+envoyé. Les touches (DIR, PROD, CAM…, partylines, IFB, groupes) sont réglées dans le plugin, pas
+dans AZedit.
 
-- **Panel** : 3 pages de 32 touches. Chaque touche : alias et nom, voyants parler / écouter /
-  appel, type, PARLER (appui court : verrouillé, appui long : momentané), écoute et son niveau.
-  Un appel fait clignoter la touche, PARLER devient RÉPONDRE.
-- **Colonne** : répondre au dernier appelant, micro (vumètre), volume, casque ou haut-parleur,
-  journal des appels, tout écouter off, couper micro.
-- **Partylines** : parler et écouter sur chaque ligne.
+- **Panel** : 3 pages de 32 touches. Toute la touche sert à parler (appui court : verrouillé,
+  appui long : momentané), le bas à écouter, avec le niveau. Rouge : je parle, vert : j'écoute,
+  ambre : on m'appelle (l'appui répond). Un point ambre signale un appel sur une autre page.
+- **Colonne** : répondre au dernier appelant, ce qui est en cours toutes pages confondues (à
+  couper d'un clic), journal des appels, micro (vumètre), volume, casque ou haut-parleur, écoutes
+  off, couper micro.
+- **Partylines** : parler et écouter sur chaque ligne, qui y est.
+- **Modifier** (droit de configurer) : glisser un panel, un port, une partyline ou un IFB sur une
+  case, déplacer une touche (d'une page à l'autre aussi), cliquer pour la régler.
 - **Téléphone** : bandeau d'appel, pages, touches sur 2 colonnes, volume, casque, couper micro.
+
+Une touche déplacée garde sa parole et son écoute ; remplacée ou supprimée, elle est coupée.
 
 Touches : `port:N` (un port de l'ODIN), `panel:N` (un autre panel Strata), `pl:<alias>`
 (partyline, mix-minus), `ifb:<alias>` (le programme baisse quand on parle), groupe (plusieurs
@@ -37,19 +43,27 @@ ils ne sont pas nuls. Core 0.5.153 au moins (anneau MXL de 500 ms).
 
 Dans le Core :
 
-- *Matériel* : déclarer les flux 2110-30 de l'ODIN (réception, préfixe 239.69.x.x) et ceux vers
-  l'ODIN (émission), SMPTE A 1 ms, PTPv2 domaine 127.
-- Plugin *Intercom* : **Matrice** (nom, lien, seuil d'appel ; les ports et leur canal reçu et
-  envoyé), **Panels** (port, utilisateur ou groupe), **Lignes** (partylines, IFB et le canal de
-  leur programme), **Touches**.
-- *Flux › Gestion des flux* (seul endroit du routage) : ce que reçoit chaque port et le
-  programme de chaque IFB sont des entrées d'Intercom (onglet Plugins, `/strata/inputs` : le
-  premier son de la source) ; chaque port est un canal de sortie qui prend un flux ST 2110 son
-  envoyé (`/strata/outputs`). *Réglages › Intercom › Flux* les montre en lecture, un lien vers
-  leur ligne. Un flux envoyé ne va qu'à un port.
+- *Entrées* et *Sorties* : les flux ST 2110 son échangés avec la passerelle.
+- Plugin *Intercom*, des pages du plugin (`src/setup.rs`, `web/src/Setup.tsx`) qui enregistrent
+  aussitôt :
+  - **Matrice** : nom, lien, seuil d'appel ; les ports, ce qu'ils reçoivent et envoient avec leur
+    niveau, qui s'en sert ;
+  - **Panels** : port, utilisateur ou groupe, qui l'a ouvert ; dupliquer (avec ses touches, sans
+    port) ;
+  - **Lignes** : partylines et IFB ;
+  - **Touches** : les touches de chaque panel ; « Copier vers… » un autre panel (sauf la touche qui
+    viserait ce panel).
+- *Routage* (seul endroit des liaisons) : ce que reçoit chaque port (du son ST 2110 seulement) et
+  le programme de chaque IFB sont des entrées d'Intercom (`/strata/inputs`) ; chaque port est un
+  canal de sortie qui prend une sortie ST 2110 son (`/strata/outputs`). Une sortie ne va qu'à un
+  port.
 
-Dans AZedit, onglet ST-2110-30 : les flux de l'ODIN vers Strata et la réception des flux de
-Strata, puis chaque port 4 fils routé vers les panels et partylines réels.
+Renommer une ligne ou renuméroter un port ou un panel : les touches suivent. Renuméroter un port
+défait sa sortie dans le Routage. Supprimer un port, un panel ou une ligne efface les touches qui ne
+visaient que lui (leur nombre est montré avant).
+
+Dans la passerelle : les flux de l'ODIN (Dante) vers Strata en ST 2110-30, et ceux de Strata vers
+l'ODIN. Dans AZedit : chaque port 4 fils routé vers les panels et partylines réels.
 
 Droits (groupe Intercom) : `intercom.access` (accès), `intercom.talk` (parler),
 `intercom.setup` (tous les panels, réglage des touches).

@@ -39,6 +39,8 @@ impl Config {
 pub struct Client {
     pub id: u64,
     pub panel: u32,
+    /// Qui l'a ouvert (son nom affiché).
+    pub who: String,
     /// Son micro, en attente du prochain bloc.
     pub mic: Mutex<Jitter>,
     /// Le son de son haut-parleur (PCM 16 bits, un bloc par message).
@@ -67,7 +69,7 @@ struct PanelRt {
     /// Les places dont la touche parle, ou écoute.
     talk: BTreeSet<usize>,
     listen: BTreeSet<usize>,
-    /// Parler ou écouter sans touche (l'onglet Partylines).
+    /// Parler ou écouter sans touche (l'onglet Partylines, la liste « En cours »).
     talk_x: BTreeSet<Target>,
     listen_x: BTreeSet<Target>,
     /// Il répond au dernier appelant.
@@ -127,6 +129,9 @@ pub enum Cmd {
     AllOff,
     PlTalk { alias: String, on: bool },
     PlListen { alias: String, on: bool },
+    /// Parler à une cible, l'écouter, quelle que soit la touche (la liste « En cours »).
+    TargetTalk { target: Target, on: bool },
+    TargetListen { target: Target, on: bool },
 }
 
 const LOG: usize = 20;
@@ -138,6 +143,8 @@ pub struct Hub {
     version: watch::Sender<u64>,
     /// Les crêtes de chaque entrée (linéaires), à jour dix fois par seconde.
     levels: Mutex<HashMap<In, f32>>,
+    /// Celles de ce qui part vers chaque port.
+    sent: Mutex<HashMap<u32, f32>>,
     /// Les compteurs du son (retards, trous, blocs manqués), tenus par le moteur.
     pub fluidity: crate::engine::Fluidity,
 }
@@ -205,6 +212,33 @@ fn caller_alias(cfg: &Config, panel: u32, from: &Target) -> String {
         .unwrap_or_else(|| cfg.settings.alias_of(from))
 }
 
+/// Une cible coupée : les touches allumées qui la joignent s'éteignent, leurs autres cibles restent.
+fn drop_target(cfg: &Config, panel: u32, t: &Target, slots: &mut BTreeSet<usize>, x: &mut BTreeSet<Target>) {
+    let hit: Vec<usize> = slots.iter().copied().filter(|s| cfg.key(panel, *s).is_some_and(|k| k.targets.contains(t))).collect();
+    for s in hit {
+        slots.remove(&s);
+        x.extend(cfg.key(panel, s).into_iter().flat_map(|k| k.targets.iter().cloned()));
+    }
+    x.remove(t);
+}
+
+/// Où sont passées des places allumées quand les touches changent : une touche déplacée emmène ses
+/// voyants ; une place dont les cibles ont changé s'éteint (jamais un micro ouvert vers quelqu'un
+/// d'autre).
+fn follow(old: &Config, new: &Config, panel: u32, slots: &BTreeSet<usize>) -> BTreeSet<usize> {
+    slots
+        .iter()
+        .filter_map(|s| {
+            let k = old.key(panel, *s)?;
+            let same = |c: &Config, i: usize| c.key(panel, i).is_some_and(|x| x.targets == k.targets);
+            if same(new, *s) {
+                return Some(*s);
+            }
+            (0..PAGES * KEYS).find(|i| same(new, *i) && !same(old, *i))
+        })
+        .collect()
+}
+
 /// Tient les appels à jour : qui appelle chaque panel maintenant.
 fn update_calls(cfg: &Config, inner: &mut Inner, lives: &[PanelLive]) {
     for p in lives {
@@ -254,6 +288,7 @@ impl Hub {
             routes: RwLock::new(Arc::new(Routes::default())),
             version: watch::channel(0).0,
             levels: Mutex::new(HashMap::new()),
+            sent: Mutex::new(HashMap::new()),
             fluidity: Default::default(),
         };
         hub.update(&mut hub.inner.lock().unwrap());
@@ -285,23 +320,23 @@ impl Hub {
 
     /// De nouveaux réglages (du Core) ou de nouvelles touches.
     pub fn set_config(&self, settings: Settings, keys: Keys) {
-        *self.cfg.write().unwrap() = Arc::new(Config { settings, keys });
         let mut inner = self.inner.lock().unwrap();
+        let old = self.config();
+        *self.cfg.write().unwrap() = Arc::new(Config { settings, keys });
         let cfg = self.config();
-        // Les places dont la touche a disparu ne parlent ni n'écoutent plus.
         for (n, rt) in inner.panels.iter_mut() {
-            rt.talk.retain(|s| cfg.key(*n, *s).is_some());
-            rt.listen.retain(|s| cfg.key(*n, *s).is_some());
+            rt.talk = follow(&old, &cfg, *n, &rt.talk);
+            rt.listen = follow(&old, &cfg, *n, &rt.listen);
         }
         self.update(&mut inner);
     }
 
     /// Un navigateur s'ouvre sur un panel : son micro, et la file de son haut-parleur.
-    pub fn join(&self, panel: u32) -> (Arc<Client>, mpsc::Receiver<Vec<u8>>) {
+    pub fn join(&self, panel: u32, who: &str) -> (Arc<Client>, mpsc::Receiver<Vec<u8>>) {
         let (tx, rx) = mpsc::channel(32);
         let mut inner = self.inner.lock().unwrap();
         inner.next += 1;
-        let c = Arc::new(Client { id: inner.next, panel, mic: Mutex::new(Jitter::default()), out: tx });
+        let c = Arc::new(Client { id: inner.next, panel, who: who.into(), mic: Mutex::new(Jitter::default()), out: tx });
         inner.clients.insert(c.id, c.clone());
         (c, rx)
     }
@@ -341,8 +376,34 @@ impl Hub {
         }
     }
 
-    pub fn set_levels(&self, l: HashMap<In, f32>) {
+    pub fn set_levels(&self, l: HashMap<In, f32>, sent: HashMap<u32, f32>) {
         *self.levels.lock().unwrap() = l;
+        *self.sent.lock().unwrap() = sent;
+    }
+
+    /// Qui a ouvert ce panel, chacun une fois.
+    pub fn openers(&self, panel: u32) -> Vec<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.clients.values().filter(|c| c.panel == panel).map(|c| c.who.clone()).collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Les niveaux des réglages : ce que chaque port reçoit et envoie, chaque partyline, le
+    /// programme de chaque IFB.
+    pub fn all_levels(&self) -> Value {
+        let cfg = self.config();
+        let l = lives(&cfg, &self.inner.lock().unwrap());
+        let lv = self.levels.lock().unwrap().clone();
+        let sent = self.sent.lock().unwrap().clone();
+        let get = |i: &In| lv.get(i).copied().unwrap_or(0.0);
+        let s = &cfg.settings;
+        json!({
+            "rx": s.ports.iter().map(|p| level_pct(get(&In::Rx(p.number)))).collect::<Vec<_>>(),
+            "tx": s.ports.iter().map(|p| level_pct(sent.get(&p.number).copied().unwrap_or(0.0))).collect::<Vec<_>>(),
+            "pl": s.partylines.iter()
+                .map(|p| level_pct(routing::pl_inputs(s, &l, &p.alias).iter().map(get).fold(0.0, f32::max)))
+                .collect::<Vec<_>>(),
+            "program": (0..s.ifbs.len()).map(|i| level_pct(get(&In::Program(i)))).collect::<Vec<_>>(),
+        })
     }
 
     /// Ce qu'un navigateur demande pour son panel.
@@ -353,7 +414,11 @@ impl Hub {
         }
         let talking = matches!(
             cmd,
-            Cmd::Talk { on: true, .. } | Cmd::Answer { .. } | Cmd::Reply { on: true } | Cmd::PlTalk { on: true, .. }
+            Cmd::Talk { on: true, .. }
+                | Cmd::Answer { .. }
+                | Cmd::Reply { on: true }
+                | Cmd::PlTalk { on: true, .. }
+                | Cmd::TargetTalk { on: true, .. }
         );
         if talking && !can_talk {
             return Err("you cannot talk".into());
@@ -413,6 +478,29 @@ impl Hub {
                 } else {
                     rt.listen_x.remove(&t);
                     rt.listen.retain(|s| cfg.key(panel, *s).is_none_or(|k| k.targets != [t.clone()]));
+                }
+            }
+            Cmd::TargetTalk { target, on } => {
+                if on {
+                    rt.talk_x.insert(target);
+                } else {
+                    // La réponse au dernier appelant s'arrête aussi ; on l'entend toujours.
+                    if rt.reply && rt.calls.front().is_some_and(|c| c.from == target) {
+                        rt.reply = false;
+                        rt.listen_x.insert(target.clone());
+                    }
+                    drop_target(&cfg, panel, &target, &mut rt.talk, &mut rt.talk_x);
+                }
+            }
+            Cmd::TargetListen { target, on } => {
+                if on {
+                    rt.listen_x.insert(target);
+                } else {
+                    if rt.reply && rt.calls.front().is_some_and(|c| c.from == target) {
+                        rt.reply = false;
+                        rt.talk_x.insert(target.clone());
+                    }
+                    drop_target(&cfg, panel, &target, &mut rt.listen, &mut rt.listen_x);
                 }
             }
         }
@@ -501,6 +589,19 @@ impl Hub {
                 })
             })
             .collect();
+        // À qui il parle, qui il écoute, toutes pages confondues.
+        let on: BTreeSet<&Target> = me.talks.iter().chain(&me.listens).collect();
+        let active: Vec<Value> = on
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "target": t,
+                    "alias": caller_alias(&cfg, panel, t),
+                    "talk": me.talks.contains(t),
+                    "listen": me.listens.contains(t),
+                })
+            })
+            .collect();
         let reply = rt.calls.front().map(|c| {
             json!({ "alias": c.alias, "at": c.at, "on": rt.reply, "active": c.state == CallState::Active })
         });
@@ -520,6 +621,7 @@ impl Hub {
             "muted": rt.muted,
             "talking": !me.talks.is_empty() && !me.muted,
             "reply": reply,
+            "active": active,
             "calls": calls,
             "partylines": partylines,
         })
@@ -597,6 +699,52 @@ mod tests {
     }
 
     #[test]
+    fn a_target_is_cut_without_the_rest_of_its_group() {
+        let h = hub();
+        let cfg = h.config();
+        let mut keys = cfg.keys.clone();
+        let grp = Key { alias: "TOUS".into(), kind: crate::config::Kind::Grp, targets: vec![Target::Port(1), Target::Panel(8)], ..Default::default() };
+        keys.set(7, 40, Some(grp)).unwrap();
+        h.set_config(cfg.settings.clone(), keys);
+        h.command(7, Cmd::Talk { slot: 40, on: true }, true).unwrap();
+        let alias = |v: &Value| v["active"].as_array().unwrap().iter().map(|a| a["alias"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(alias(&h.view(7)), ["DIR", "PLATEAU"]);
+        h.command(7, Cmd::TargetTalk { target: Target::Port(1), on: false }, true).unwrap();
+        let v = h.view(7);
+        assert_eq!(alias(&v), ["PLATEAU"]);
+        assert!(!v["keys"][40]["talk"].as_bool().unwrap() && key(&v, 1).0);
+        assert!(h.command(7, Cmd::TargetTalk { target: Target::Port(1), on: true }, false).is_err());
+    }
+
+    #[test]
+    fn a_moved_key_keeps_its_lights_and_a_replaced_one_goes_dark() {
+        let h = hub();
+        h.command(7, Cmd::Talk { slot: 0, on: true }, true).unwrap();
+        h.command(7, Cmd::Listen { slot: 0, on: true }, true).unwrap();
+        let cfg = h.config();
+        let mut keys = cfg.keys.clone();
+        keys.swap(7, 0, 1).unwrap();
+        h.set_config(cfg.settings.clone(), keys.clone());
+        let v = h.view(7);
+        assert_eq!((key(&v, 0).0, key(&v, 1).0, key(&v, 1).1), (false, true, true));
+        // La même place vers quelqu'un d'autre : le micro ne le suit pas.
+        keys.set(7, 1, Some(Key { alias: "X".into(), targets: vec![Target::Port(107)], ..Default::default() })).unwrap();
+        h.set_config(cfg.settings.clone(), keys);
+        assert!(h.view(7)["active"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn who_opened_a_panel() {
+        let h = hub();
+        let (a, _ra) = h.join(7, "Ann");
+        let (_b, _rb) = h.join(7, "Ann");
+        assert_eq!(h.openers(7), ["Ann"]);
+        assert!(h.openers(8).is_empty());
+        h.leave(a.id);
+        assert_eq!(h.openers(7), ["Ann"]);
+    }
+
+    #[test]
     fn talk_needs_the_right() {
         let h = hub();
         assert!(h.command(7, Cmd::Talk { slot: 0, on: true }, false).is_err());
@@ -668,8 +816,8 @@ mod tests {
     #[test]
     fn last_client_closes_the_mic() {
         let h = hub();
-        let (a, _ra) = h.join(7);
-        let (b, _rb) = h.join(7);
+        let (a, _ra) = h.join(7, "");
+        let (b, _rb) = h.join(7, "");
         h.command(7, Cmd::Talk { slot: 0, on: true }, true).unwrap();
         h.command(7, Cmd::Listen { slot: 0, on: true }, true).unwrap();
         h.leave(a.id);
@@ -715,7 +863,7 @@ mod tests {
         let mut l = HashMap::new();
         l.insert(In::Rx(1), 1.0);
         l.insert(In::Mic(8), 0.001);
-        h.set_levels(l);
+        h.set_levels(l, HashMap::new());
         let v = h.levels(7);
         assert_eq!(v["lv"][0], 100);
         assert_eq!(v["lv"][1], 0);

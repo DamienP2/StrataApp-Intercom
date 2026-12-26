@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Dropdown, Field, Modal, TextInput, toast, type DropOption } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
+import { dropKey } from './keylib';
 import { usePoll } from './poll';
 import type { KeyDef, KeyKind, SetupChoices } from './types';
 
@@ -46,14 +47,15 @@ function suggest(c: SetupChoices, t: string): { alias: string; name: string } {
   return { alias: v.slice(0, 10), name: l?.name ?? '' };
 }
 
-export function KeyEditor({ panel, slot, current, onClose }: { panel: number; slot: number; current: KeyDef | null; onClose: () => void }) {
+export function KeyEditor({ panel, slot, current, onClose, onDone }: { panel: number; slot: number; current: KeyDef | null; onClose: () => void; onDone?: () => void }) {
   const [c] = usePoll<SetupChoices>('/api/setup', 60_000);
   const [k, setK] = useState<KeyDef>(current ?? { alias: '', name: '', kind: 'direct', targets: [] });
   const [busy, setBusy] = useState(false);
-  const save = async (key: KeyDef | null) => {
+  const save = async (key: KeyDef) => {
     setBusy(true);
     try {
       await api('PUT', `/api/panels/${panel}/keys/${slot}`, { key });
+      onDone?.();
       onClose();
     } catch (e) {
       toast(friendly(e), 'error');
@@ -75,8 +77,8 @@ export function KeyEditor({ panel, slot, current, onClose }: { panel: number; sl
       footer={
         <>
           {current && (
-            <button type="button" className="st-btn danger" disabled={busy} onClick={() => void save(null)}>
-              Effacer
+            <button type="button" className="st-btn danger" disabled={busy} onClick={() => void dropKey(panel, slot, current).then((ok) => ok && (onDone?.(), onClose()))}>
+              Supprimer
             </button>
           )}
           <span className="st-spacer" />

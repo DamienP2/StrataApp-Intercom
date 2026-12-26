@@ -1,21 +1,24 @@
-// La coquille d'Intercom : la barre du haut (onglets Panel et Partylines, heure, matrice,
-// personne), le panel et la colonne de droite au bureau ; le panel seul au téléphone. La page
-// « Touches » des réglages du Core (`/touches`) : l'éditeur des touches.
+// La coquille d'Intercom : la barre du haut (le panel au milieu ; heure, matrice, personne), le menu
+// à gauche (Panel, Partylines, Réglages), la vue et la colonne de droite au bureau ; le panel seul
+// au téléphone. Les pages des réglages (`Setup.tsx`) s'ouvrent dans les onglets du Core.
 import { useEffect, useState } from 'react';
-import { Activity, LayoutGrid, SlidersHorizontal } from 'lucide-react';
+import type React from 'react';
+import { LayoutGrid, Lock, Pencil, Settings, Users } from 'lucide-react';
 import { Dropdown, Empty, TopBar, UserMenu, setLang, setTheme, type ThemePref } from '@strata/ui';
 import { api } from './api';
 import { audio } from './audio';
 import { Clock, setServerNow } from './clock';
 import { KeyEditor } from './KeyEditor';
-import { EditToggle, KeyGrid, Pages, PanelSwitch } from './Panel';
+import { KeyGrid, KeysEditor, PageTabs } from './Keys';
+import { two } from './keylib';
 import { Partylines } from './Partylines';
 import { Phone } from './Phone';
 import { MatrixPill } from './Pill';
 import { usePoll } from './poll';
 import { openPanel, useIc } from './session';
+import { KeysPage, LinesPage, MatrixPage, PanelsPage } from './Setup';
 import { Side } from './Side';
-import type { Me, Panels, PanelState } from './types';
+import type { Me, Panels, SetupChoices } from './types';
 
 const PANEL_KEY = 'intercom.panel';
 
@@ -62,9 +65,13 @@ export function App() {
       .catch(() => setTimeout(() => location.reload(), 3000));
   }, []);
   if (!me) return null;
-  if (location.pathname.startsWith('/touches')) return <KeysPage />;
+  const Page = PAGES[location.pathname];
+  if (Page) return <Page />;
   return <Main me={me} />;
 }
+
+/** Les pages des réglages, montrées par le Core dans ses onglets. */
+const PAGES: Record<string, () => React.ReactNode> = { '/matrice': MatrixPage, '/panels': PanelsPage, '/lignes': LinesPage, '/touches': () => <KeysPage /> };
 
 /** Le panel choisi : celui gardé dans ce navigateur s'il est permis, sinon le sien, sinon le premier. */
 function usePanel(list: Panels | null, talk: boolean): [number | null, (n: number) => void] {
@@ -83,40 +90,43 @@ function usePanel(list: Panels | null, talk: boolean): [number | null, (n: numbe
   ];
 }
 
+const titleOf = (p: { number: number; name: string }) => (p.name ? `Panel ${two(p.number)} · ${p.name}` : `Panel ${two(p.number)}`);
+
 function Main({ me }: { me: Me }) {
-  const [list] = usePoll<Panels>('/api/panels', 10_000);
+  const [list] = usePoll<Panels>(me.rights.access ? '/api/panels' : null, 10_000);
   const [panel, pick] = usePanel(list, me.rights.talk);
   const st = useIc((s) => s.state);
   const online = useIc((s) => s.online);
   const narrow = useNarrow();
-  const [tab, setTab] = useState<'panel' | 'pl'>('panel');
-  const [page, setPage] = useState(0);
+  const [view, setView] = useState<'panel' | 'pl'>('panel');
+  const [open, setPage] = useState(0);
   const [edit, setEdit] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
+  const [choices] = usePoll<SetupChoices>(edit && me.rights.setup ? '/api/setup' : null, 10_000);
   // Le son démarre au premier geste (le navigateur l'exige) ; le micro, pour qui peut parler.
   useEffect(() => {
     const go = () => void audio.start(me.rights.talk);
     document.addEventListener('pointerdown', go, { capture: true });
     return () => document.removeEventListener('pointerdown', go, { capture: true });
   }, [me.rights.talk]);
-  useEffect(() => setPage(0), [panel]);
+  useEffect(() => {
+    setPage(0);
+    setEditing(null);
+  }, [panel]);
   const live = st && !st.gone && st.panel.number === panel ? st : null;
+  const page = live ? Math.min(open, live.pages - 1) : 0;
   const canTalk = me.rights.talk;
   const panels = list?.panels ?? [];
-  const user = <UserMenu name={me.user.display || me.user.name} role={me.user.admin ? 'Administrateur des serveurs' : undefined} named onSignOut={() => (location.href = me.cockpit ? `${me.cockpit}?logout=1` : '/')} />;
-  const matrix = live?.matrix ?? { name: list?.matrix.name ?? 'ODIN 1', link: list?.matrix.link ?? '', state: 'off' as const };
-  const editor = live && editing !== null && (
-    <KeyEditor panel={live.panel.number} slot={editing} current={live.keys[editing] ?? null} onClose={() => setEditing(null)} />
-  );
-  if (narrow) {
-    if (!live) return <div className="ic-phone">{list && !panels.length && <Empty icon={LayoutGrid} text="Aucun panel" />}</div>;
-    return (
-      <>
-        <Phone st={live} panels={panels} onPick={pick} canTalk={canTalk} page={Math.min(page, live.pages - 1)} onPage={setPage} edit={edit} onEdit={setEditing} />
-        {editor}
-      </>
+  const none = !me.rights.access ? <Empty icon={Lock} text="Pas d’accès" /> : list && !panels.length && <Empty icon={LayoutGrid} text="Aucun panel" />;
+  const who =
+    live && panels.length > 1 ? (
+      <Dropdown className="ic-who" value={String(panel)} options={panels.map((p) => ({ value: String(p.number), label: narrow ? p.name || titleOf(p) : titleOf(p) }))} onChange={(v) => pick(Number(v))} />
+    ) : (
+      live && <b className="ic-who">{narrow ? live.panel.name || titleOf(live.panel) : titleOf(live.panel)}</b>
     );
-  }
+  if (narrow) return live ? <Phone st={live} title={who} canTalk={canTalk} page={page} onPage={setPage} /> : <div className="ic-phone">{none}</div>;
+  const matrix = live?.matrix ?? { name: list?.matrix.name ?? 'ODIN 1', link: list?.matrix.link ?? '', state: 'off' as const };
+  const settings = me.user.admin && me.cockpit ? new URL('reglages/applis/intercom', new URL(me.cockpit, location.href)).toString() : null;
   return (
     <div className="ic">
       <TopBar
@@ -125,66 +135,54 @@ function Main({ me }: { me: Me }) {
           <>
             <Clock tz={me.timezone} />
             <MatrixPill m={matrix} offline={!online && !!live} audio={live?.audio} />
-            {user}
+            <UserMenu name={me.user.display || me.user.name} role={me.user.admin ? 'Administrateur des serveurs' : undefined} named onSignOut={() => (location.href = me.cockpit ? `${me.cockpit}?logout=1` : '/')} />
           </>
         }
       >
-        <nav className="st-tabs">
-          <button type="button" className={tab === 'panel' ? 'on' : ''} onClick={() => setTab('panel')}>
-            <LayoutGrid size={15} />
-            Panel
-          </button>
-          <button type="button" className={tab === 'pl' ? 'on' : ''} onClick={() => setTab('pl')}>
-            <Activity size={15} />
-            Partylines
-          </button>
-        </nav>
+        {who}
       </TopBar>
-      {!live ? (
-        <div className="ic-none">{list && !panels.length && <Empty icon={LayoutGrid} text="Aucun panel" />}</div>
-      ) : (
-        <div className="ic-body">
-          <main className="ic-main">
-            <div className="ic-ph">
-              <div>
-                <PanelSwitch st={live} panels={panels} onPick={pick} />
-                <p>
-                  {live.matrix.name}
-                  {live.panel.port > 0 && ` · port ${live.panel.port}`}
-                </p>
+      <div className="ic-shell">
+        <nav className="ic-rail">
+          <button type="button" className={view === 'panel' ? 'on' : ''} title="Panel" aria-label="Panel" onClick={() => setView('panel')}>
+            <LayoutGrid size={19} />
+          </button>
+          <button type="button" className={view === 'pl' ? 'on' : ''} title="Partylines" aria-label="Partylines" onClick={() => setView('pl')}>
+            <Users size={19} />
+          </button>
+          <span className="ic-sp" />
+          {settings && (
+            <button type="button" title="Réglages (dans Strata Core)" aria-label="Réglages (dans Strata Core)" onClick={() => (location.href = settings)}>
+              <Settings size={18} />
+            </button>
+          )}
+        </nav>
+        <main>
+          {!live ? (
+            none
+          ) : view === 'pl' ? (
+            <Partylines st={live} canTalk={canTalk} />
+          ) : (
+            <>
+              <div className="ic-bar">
+                <PageTabs keys={live.keys} pages={live.pages} perPage={live.perPage} page={page} onPage={setPage} edit={edit} />
+                <span className="ic-sp" />
+                {me.rights.setup && (
+                  <button type="button" className={`ic-btn ghost${edit ? ' on' : ''}`} aria-pressed={edit} onClick={() => setEdit(!edit)}>
+                    <Pencil size={15} />
+                    Modifier
+                  </button>
+                )}
               </div>
-              {me.rights.setup && tab === 'panel' && <EditToggle on={edit} onChange={setEdit} />}
-              <div className="ic-sp" />
-              {tab === 'panel' && live.pages > 1 && <Pages n={live.pages} page={Math.min(page, live.pages - 1)} onPage={setPage} />}
-            </div>
-            {tab === 'panel' ? <KeyGrid st={live} page={Math.min(page, live.pages - 1)} canTalk={canTalk} edit={edit} onEdit={setEditing} /> : <Partylines st={live} canTalk={canTalk} />}
-          </main>
-          <Side st={live} canTalk={canTalk} tz={me.timezone} />
-        </div>
-      )}
-      {editor}
-    </div>
-  );
-}
-
-/** La page « Touches » des réglages du Core : un panel, ses pages, ses touches à régler. */
-function KeysPage() {
-  const [list] = usePoll<Panels>('/api/panels', 10_000);
-  const [panel, pick] = usePanel(list, false);
-  const st = useIc((s) => s.state);
-  const [page, setPage] = useState(0);
-  const [editing, setEditing] = useState<number | null>(null);
-  const live: PanelState | null = st && !st.gone && st.panel.number === panel ? st : null;
-  const panels = list?.panels ?? [];
-  if (list && !panels.length) return <Empty icon={SlidersHorizontal} text="Aucun panel" />;
-  return (
-    <div className="ic-embed">
-      <div className="ic-ph">
-        <Dropdown value={String(panel ?? '')} options={panels.map((p) => ({ value: String(p.number), label: `Panel ${String(p.number).padStart(2, '0')}`, note: p.name }))} onChange={(v) => pick(Number(v))} />
-        <div className="ic-sp" />
-        {live && live.pages > 1 && <Pages n={live.pages} page={page} onPage={setPage} />}
+              {edit ? (
+                <KeysEditor panel={live.panel.number} keys={live.keys} perPage={live.perPage} page={page} choices={choices} onEdit={setEditing} />
+              ) : (
+                <KeyGrid st={live} page={page} canTalk={canTalk} />
+              )}
+            </>
+          )}
+        </main>
+        {live && <Side st={live} canTalk={canTalk} tz={me.timezone} />}
       </div>
-      {live && <KeyGrid st={live} page={page} canTalk={false} edit onEdit={setEditing} />}
       {live && editing !== null && <KeyEditor panel={live.panel.number} slot={editing} current={live.keys[editing] ?? null} onClose={() => setEditing(null)} />}
     </div>
   );

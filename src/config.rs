@@ -92,7 +92,7 @@ impl Ifb {
 pub struct Settings {
     /// Le nom de la matrice (« ODIN 1 »).
     pub matrix: String,
-    /// Le lien avec elle (« AES67 »).
+    /// Le lien avec elle (« ST 2110-30 »).
     pub link: String,
     /// Le seuil d'un appel venu d'un port (dBFS).
     pub vox: f32,
@@ -106,7 +106,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             matrix: "ODIN 1".into(),
-            link: "AES67".into(),
+            link: "ST 2110-30".into(),
             vox: -40.0,
             ports: Vec::new(),
             panels: Vec::new(),
@@ -425,6 +425,53 @@ impl Keys {
         Ok(())
     }
 
+    /// Combien de touches a ce panel.
+    pub fn count(&self, panel: u32) -> usize {
+        self.slots(panel).iter().flatten().count()
+    }
+
+    /// Combien de touches, tous panels confondus, joignent cette cible.
+    pub fn uses(&self, t: &Target) -> usize {
+        self.0.values().flatten().flatten().flatten().filter(|k| k.targets.contains(t)).count()
+    }
+
+    /// Échange deux places d'un panel (une touche déplacée sur une place vide, ou sur une autre).
+    pub fn swap(&mut self, panel: u32, a: usize, b: usize) -> Result<(), String> {
+        let (x, y) = (self.get(panel, a).cloned(), self.get(panel, b).cloned());
+        self.set(panel, a, y)?;
+        self.set(panel, b, x)
+    }
+
+    /// Les touches de `from` posées sur `to`, à la place des siennes ; pas celle qui joindrait
+    /// `to` lui-même.
+    pub fn copy(&mut self, from: u32, to: u32) {
+        let mut pages = self.0.get(&from).cloned().unwrap_or_default();
+        for k in pages.iter_mut().flatten() {
+            if let Some(x) = k {
+                x.targets.retain(|t| *t != Target::Panel(to));
+                if x.targets.is_empty() {
+                    *k = None;
+                }
+            }
+        }
+        self.0.insert(to, pages);
+    }
+
+    /// Une cible a changé de nom ou de numéro (`to`), ou n'existe plus (None) : ses touches
+    /// suivent ; celle qui ne joint plus rien est effacée.
+    pub fn retarget(&mut self, from: &Target, to: Option<&Target>) {
+        for k in self.0.values_mut().flatten().flatten() {
+            let Some(x) = k.as_mut().filter(|x| x.targets.contains(from)) else { continue };
+            match to {
+                Some(t) => x.targets.iter_mut().filter(|y| *y == from).for_each(|y| *y = t.clone()),
+                None => x.targets.retain(|y| y != from),
+            }
+            if x.targets.is_empty() {
+                *k = None;
+            }
+        }
+    }
+
     /// Les touches d'un panel, toutes les places (vides : None).
     pub fn slots(&self, panel: u32) -> Vec<Option<&Key>> {
         (0..PAGES * KEYS).map(|s| self.get(panel, s)).collect()
@@ -488,6 +535,29 @@ mod tests {
         let i = Ifb { dim: -20.0, ..Default::default() };
         assert!((i.dim_gain() - 0.1).abs() < 1e-4);
         assert_eq!(Ifb { dim: -80.0, ..Default::default() }.dim_gain(), 0.0);
+    }
+
+    #[test]
+    fn keys_move_copy_and_follow_their_target() {
+        let key = |a: &str, t: &[Target]| Some(Key { alias: a.into(), kind: Kind::Grp, targets: t.to_vec(), ..Default::default() });
+        let mut k = Keys::default();
+        k.set(1, 0, key("A", &[Target::Port(5)])).unwrap();
+        k.set(1, 1, key("B", &[Target::Panel(2)])).unwrap();
+        k.set(1, 2, key("C", &[Target::Port(5), Target::Panel(2)])).unwrap();
+        k.swap(1, 0, 40).unwrap();
+        assert!(k.get(1, 0).is_none() && k.get(1, 40).unwrap().alias == "A");
+        assert!(k.swap(1, 0, PAGES * KEYS).is_err());
+        assert_eq!((k.count(1), k.uses(&Target::Port(5))), (3, 2));
+        // La copie n'a pas de touche vers elle-même.
+        k.copy(1, 2);
+        assert_eq!(k.count(2), 2);
+        assert_eq!(k.get(2, 2).unwrap().targets, vec![Target::Port(5)]);
+        // Un port renuméroté est suivi ; supprimé, ses touches s'effacent, un groupe garde le reste.
+        k.retarget(&Target::Port(5), Some(&Target::Port(6)));
+        assert_eq!(k.get(1, 40).unwrap().targets, vec![Target::Port(6)]);
+        k.retarget(&Target::Port(6), None);
+        assert!(k.get(1, 40).is_none());
+        assert_eq!(k.get(1, 2).unwrap().targets, vec![Target::Panel(2)]);
     }
 
     #[test]

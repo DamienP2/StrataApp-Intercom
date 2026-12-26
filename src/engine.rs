@@ -312,6 +312,7 @@ pub fn run(app: Arc<App>) {
     let mut on_mxl = false;
     let mut vox: HashMap<u32, Vox> = HashMap::new();
     let mut peaks: HashMap<In, f32> = HashMap::new();
+    let mut sent: HashMap<u32, f32> = HashMap::new();
     let mut out = vec![0f32; FRAME];
     let mut tick: u64 = 0;
     loop {
@@ -384,7 +385,7 @@ pub fn run(app: Arc<App>) {
             vox.entry(p.number).or_default().feed(lv, s.vox);
         }
         if tick.is_multiple_of(10) {
-            hub.set_levels(std::mem::take(&mut peaks));
+            hub.set_levels(std::mem::take(&mut peaks), std::mem::take(&mut sent));
             vox.retain(|n, _| s.port(*n).is_some());
             let calling: BTreeSet<u32> = vox.iter().filter(|(_, v)| v.active()).map(|(n, _)| *n).collect();
             hub.set_vox(calling);
@@ -415,6 +416,8 @@ pub fn run(app: Arc<App>) {
             if !mix::mix(ins, &bufs, &mut out) {
                 continue;
             }
+            let e = sent.entry(p.number).or_insert(0.0);
+            *e = e.max(mix::peak(&out));
             let c = p.tx_ch as usize - 1;
             if c < o.channels {
                 for (k, x) in out.iter().enumerate() {

@@ -11,6 +11,11 @@ const FR: Record<string, string> = {
   'this target does not go with this type of key': 'Cette cible ne va pas avec ce type',
   'you cannot set up the keys': 'Vous ne pouvez pas régler les touches',
   'this panel is not yours': 'Ce panel n’est pas à vous',
+  'already used': 'Déjà pris',
+  'a number is needed': 'Il faut un numéro',
+  'an alias is needed': 'Il faut un alias',
+  'not found': 'Introuvable',
+  'only the server administrators': 'Réservé aux administrateurs',
   'no access to Intercom': 'Pas d’accès à Intercom',
 };
 

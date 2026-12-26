@@ -1,5 +1,5 @@
 //! Strata Intercom : des panels d'ordres virtuels dans le navigateur (bureau et téléphone),
-//! reliés à une matrice RTS ODIN en ST 2110-30 (AES67). Chaque panel a son port de la ODIN (un
+//! reliés à une matrice RTS ODIN en ST 2110-30. Chaque panel a son port de la ODIN (un
 //! canal 4 fils : un flux reçu, un flux envoyé, par le Core) ; ses touches (parler, écouter vers
 //! d'autres ports, d'autres panels, des partylines, des IFB) sont routées ici. Un plugin derrière
 //! le Core (docs/APPLIS.md du Core) : il écoute sur `STRATA_APP_BIND`, le Core le relaie et dit qui
@@ -13,6 +13,7 @@ mod mix;
 mod pace;
 mod routing;
 mod rt;
+mod setup;
 mod strata;
 mod user;
 
@@ -31,7 +32,7 @@ use std::{
 use strata_mxl::Mxl;
 use user::User;
 
-use config::{Key, Keys, Settings};
+use config::{Keys, Settings};
 
 pub type ApiResult<T> = Result<T, (StatusCode, String)>;
 
@@ -79,15 +80,6 @@ impl App {
         m.clone()
     }
 
-    /// Les réglages du Core, gardés.
-    pub fn set_settings(&self, mut s: Settings) -> std::io::Result<()> {
-        let _w = self.write.lock().unwrap();
-        s.clamp();
-        s.save(&self.data_dir)?;
-        self.hub.set_config(s, self.hub.config().keys.clone());
-        Ok(())
-    }
-
     /// Les réglages changés par `f` (true : changés), gardés ; lus et écrits d'un tenant.
     pub fn update_settings(&self, f: impl FnOnce(&mut Settings) -> bool) -> std::io::Result<bool> {
         let _w = self.write.lock().unwrap();
@@ -102,15 +94,22 @@ impl App {
         Ok(true)
     }
 
-    /// Une touche posée ou effacée, gardée.
-    pub fn set_key(&self, panel: u32, slot: usize, key: Option<Key>) -> Result<(), String> {
+    /// Les réglages et les touches changés ensemble par `f`, gardés d'un tenant ; une erreur ne
+    /// change rien.
+    pub fn edit<T>(&self, f: impl FnOnce(&mut Settings, &mut Keys) -> Result<T, String>) -> Result<T, String> {
         let _w = self.write.lock().unwrap();
         let cfg = self.hub.config();
-        let mut keys = cfg.keys.clone();
-        keys.set(panel, slot, key)?;
-        keys.save(&self.data_dir).map_err(|e| e.to_string())?;
-        self.hub.set_config(cfg.settings.clone(), keys);
-        Ok(())
+        let (mut s, mut keys) = (cfg.settings.clone(), cfg.keys.clone());
+        let r = f(&mut s, &mut keys)?;
+        s.clamp();
+        if s != cfg.settings {
+            s.save(&self.data_dir).map_err(|e| e.to_string())?;
+        }
+        if keys != cfg.keys {
+            keys.save(&self.data_dir).map_err(|e| e.to_string())?;
+        }
+        self.hub.set_config(s, keys);
+        Ok(r)
     }
 
     /// Voit-elle Intercom ? Tous ceux que le Core laisse passer, avec le droit d'accès s'il le dit.
@@ -216,6 +215,7 @@ async fn main() {
         .route("/api/me", get(me))
         .merge(strata::routes())
         .merge(api::routes())
+        .merge(setup::routes())
         .fallback(web)
         .with_state(app.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {
