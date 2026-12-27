@@ -7,7 +7,7 @@ access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.157, <1"
+core = ">=0.5.222, <1"
 
 [run]
 command = "bin/strata-intercom"
@@ -45,16 +45,43 @@ http = "GET /setup"
 
 [[rights]]
 id = "intercom.access"
-group = "Intercom"
 name = "Accès"
 default = true
 
 [[rights]]
 id = "intercom.talk"
-group = "Intercom"
+group = "Panels"
 name = "Parler"
 
 [[rights]]
-id = "intercom.setup"
-group = "Intercom"
-name = "Configurer les panels et les touches"
+id = "intercom.keys"
+group = "Panels"
+name = "Changer ses touches"
+was = ["intercom.setup"]
+
+[[rights]]
+id = "intercom.keys.all"
+group = "Panels"
+name = "Changer les touches des autres panels"
+was = ["intercom.setup"]
+
+[[rights]]
+id = "intercom.open.all"
+group = "Panels"
+name = "Ouvrir tous les panels"
+was = ["intercom.setup"]
+
+[[rights]]
+id = "intercom.routing"
+group = "Réglages"
+name = "Modifier la matrice et les IFB"
+
+[[rights]]
+id = "intercom.panels"
+group = "Réglages"
+name = "Créer et supprimer des panels"
+
+[[rights]]
+id = "intercom.lines"
+group = "Réglages"
+name = "Gérer les lignes et les groupes"

@@ -1,4 +1,4 @@
-// Les réglages, montrés par le Core dans ses onglets : Matrice (et ses ports), Panels, Lignes
+// Les réglages, montrés par le Core dans ses onglets (et par `App.tsx` à qui n'est pas administrateur) : Matrice (et ses ports), Panels, Lignes
 // (partylines et IFB), Touches ; les Liaisons ont leur fichier (`Links.tsx`). Un clic sur une ligne ouvre sa fenêtre ; chaque fenêtre
 // s'enregistre seule ; toute suppression se confirme. Ce qu'un port reçoit et envoie se relie dans
 // le Core (Routage).
@@ -11,7 +11,7 @@ import { KeyEditor } from './KeyEditor';
 import { KeysEditor, PageTabs } from './Keys';
 import { ICONS, attempt, two, type Look } from './keylib';
 import { usePoll } from './poll';
-import type { Config, IfbDef, KeyDef, LineDef, PanelDef, Panels, PortDef, SetupChoices, Sound } from './types';
+import type { Config, IfbDef, KeyDef, LineDef, PanelDef, PortDef, Rights, SetupChoices, Sound } from './types';
 
 /* ---------- Les niveaux ---------- */
 
@@ -311,7 +311,7 @@ type Whom = 'all' | 'user' | 'group';
 const people = (l: { id: string; name: string }[], id: string): DropOption[] => [...l.map((x) => ({ value: x.id, label: x.name })), ...(id && !l.some((x) => x.id === id) ? [{ value: id, label: id }] : [])];
 
 function PanelEditor({ c, p, ...rest }: { c: Config; p: PanelDef | null; onClose: () => void; reload: () => void }) {
-  const [v, set] = useState<PanelDef>(p ?? { number: free(c.panels, 1), name: '', port: 0, user: '', group: '', keys: 0, open: [], uses: 0 });
+  const [v, set] = useState<PanelDef>(p ?? { number: free(c.panels, 1), name: '', port: 0, user: '', group: '', keys: 0, edit: false, open: [], uses: 0 });
   const [whom, setWhom] = useState<Whom>(v.user ? 'user' : v.group ? 'group' : 'all');
   const body = { number: v.number, name: v.name, port: v.port, user: whom === 'user' ? v.user : '', group: whom === 'group' ? v.group : '' };
   const ok = v.number > 0 && (whom === 'all' || !!(whom === 'user' ? v.user : v.group));
@@ -393,9 +393,11 @@ export function PanelsPage() {
             </td>
             <td>
               <span className="ic-acts">
-                <Act title="Touches" onClick={() => setKeys(p.number)}>
-                  <LayoutGrid size={15} />
-                </Act>
+                {p.edit && (
+                  <Act title="Touches" onClick={() => setKeys(p.number)}>
+                    <LayoutGrid size={15} />
+                  </Act>
+                )}
                 <Act title="Dupliquer" onClick={() => void duplicate(p.number)}>
                   <Copy size={15} />
                 </Act>
@@ -507,60 +509,65 @@ export function IfbEditor({ c, l, ...rest }: { c: Config; l: IfbDef | null; onCl
   );
 }
 
-export function LinesPage() {
+/** Les partylines et les IFB : ce que la personne a le droit de changer. */
+export function LinesPage({ rights }: { rights: Rights }) {
   const [c, reload] = useConfig();
   const [line, setLine] = useState<LineDef | 'new' | null>(null);
   const [ifb, setIfb] = useState<IfbDef | 'new' | null>(null);
   if (!c) return null;
   return (
     <div className="ic-set">
-      <Table title="Partylines" add="Partyline" onAdd={() => setLine('new')} head={['Alias', 'Nom', 'Port', 'Niveau']} cols="fx">
-        {c.partylines.map((l, i) => (
-          <tr key={l.alias} onClick={() => setLine(l)}>
-            <td>
-              <b>{l.alias}</b>
-            </td>
-            <td>{l.name}</td>
-            <td>
-              <PortCell c={c} n={l.port} none="Strata seulement" />
-            </td>
-            <td>
-              <Lv of="pl" i={i} />
-            </td>
-            <td>
-              <span className="ic-acts">
-                <Act title="Supprimer" onClick={() => void remove('partylines', l.alias, l.alias, l.uses, reload)}>
-                  <Trash2 size={15} />
-                </Act>
-              </span>
-            </td>
-          </tr>
-        ))}
-      </Table>
-      <Table title="IFB" add="IFB" onAdd={() => setIfb('new')} head={['Alias', 'Nom', 'Programme', 'Oreillette', 'Baisse']} cols="fx six">
-        {c.ifbs.map((l, i) => (
-          <tr key={l.alias} onClick={() => setIfb(l)}>
-            <td>
-              <b>{l.alias}</b>
-            </td>
-            <td>{l.name}</td>
-            <td>
-              <Flow s={l.program} ch={l.programCh} of="program" i={i} />
-            </td>
-            <td>
-              <PortCell c={c} n={l.port} none="Aucune" />
-            </td>
-            <td className="n">{dimName(l.dim)}</td>
-            <td>
-              <span className="ic-acts">
-                <Act title="Supprimer" onClick={() => void remove('ifbs', l.alias, l.alias, l.uses, reload)}>
-                  <Trash2 size={15} />
-                </Act>
-              </span>
-            </td>
-          </tr>
-        ))}
-      </Table>
+      {rights.lines && (
+        <Table title="Partylines" add="Partyline" onAdd={() => setLine('new')} head={['Alias', 'Nom', 'Port', 'Niveau']} cols="fx">
+          {c.partylines.map((l, i) => (
+            <tr key={l.alias} onClick={() => setLine(l)}>
+              <td>
+                <b>{l.alias}</b>
+              </td>
+              <td>{l.name}</td>
+              <td>
+                <PortCell c={c} n={l.port} none="Strata seulement" />
+              </td>
+              <td>
+                <Lv of="pl" i={i} />
+              </td>
+              <td>
+                <span className="ic-acts">
+                  <Act title="Supprimer" onClick={() => void remove('partylines', l.alias, l.alias, l.uses, reload)}>
+                    <Trash2 size={15} />
+                  </Act>
+                </span>
+              </td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {rights.routing && (
+        <Table title="IFB" add="IFB" onAdd={() => setIfb('new')} head={['Alias', 'Nom', 'Programme', 'Oreillette', 'Baisse']} cols="fx six">
+          {c.ifbs.map((l, i) => (
+            <tr key={l.alias} onClick={() => setIfb(l)}>
+              <td>
+                <b>{l.alias}</b>
+              </td>
+              <td>{l.name}</td>
+              <td>
+                <Flow s={l.program} ch={l.programCh} of="program" i={i} />
+              </td>
+              <td>
+                <PortCell c={c} n={l.port} none="Aucune" />
+              </td>
+              <td className="n">{dimName(l.dim)}</td>
+              <td>
+                <span className="ic-acts">
+                  <Act title="Supprimer" onClick={() => void remove('ifbs', l.alias, l.alias, l.uses, reload)}>
+                    <Trash2 size={15} />
+                  </Act>
+                </span>
+              </td>
+            </tr>
+          ))}
+        </Table>
+      )}
       {line && <LineEditor c={c} l={line === 'new' ? null : line} onClose={() => setLine(null)} reload={reload} />}
       {ifb && <IfbEditor c={c} l={ifb === 'new' ? null : ifb} onClose={() => setIfb(null)} reload={reload} />}
     </div>
@@ -571,15 +578,14 @@ export function LinesPage() {
 
 /** Les touches d'un panel ; `only` : celui-là, ouvert depuis la liste des panels. */
 export function KeysPage({ only, onBack }: { only?: number; onBack?: () => void }) {
-  const [list] = usePoll<Panels>('/api/panels', 10_000);
   const [choices] = usePoll<SetupChoices>('/api/setup', 10_000);
   const [want, setWant] = useState<number | null>(only ?? null);
-  const panels = [...(list?.panels ?? [])].sort((a, b) => a.number - b.number);
+  const panels = (choices?.panels ?? []).filter((p) => p.edit).sort((a, b) => a.number - b.number);
   const panel = panels.some((p) => p.number === want) ? want : panels[0]?.number ?? null;
   const [got, reload] = usePoll<{ keys: (KeyDef | null)[] }>(panel === null ? null : `/api/panels/${panel}/keys`, 3000);
   const [page, setPage] = useState(0);
   const [editing, setEditing] = useState<number | null>(null);
-  if (list && !panels.length) return <Empty icon={SlidersHorizontal} text="Aucun panel" />;
+  if (choices && !panels.length) return <Empty icon={SlidersHorizontal} text="Aucun panel" />;
   if (!choices || !got || panel === null) return null;
   const copyTo = async (to: { number: number; name: string }) => {
     const ok = await confirmDialog({ title: `Remplacer les touches du panel ${two(to.number)} ?`, message: to.name || undefined, confirm: 'Copier' });

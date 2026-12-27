@@ -144,7 +144,11 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
     let rights = json!({
         "access": s.access(&me),
         "talk": me.can("intercom.talk"),
-        "setup": me.can("intercom.setup"),
+        "keys": me.can("intercom.keys"),
+        "keysAll": me.can("intercom.keys.all"),
+        "routing": me.can("intercom.routing"),
+        "panels": me.can("intercom.panels"),
+        "lines": me.can("intercom.lines"),
     });
     let s2 = s.clone();
     let tz = blocking(move || s2.core.shared().ok().and_then(|v| v["clock"]["timezone"].as_str().map(str::to_string)))

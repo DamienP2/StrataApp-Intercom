@@ -18,7 +18,7 @@ const FR: Record<string, string> = {
   'a number is needed': 'Il faut un numéro',
   'an alias is needed': 'Il faut un alias',
   'not found': 'Introuvable',
-  'only the server administrators': 'Réservé aux administrateurs',
+  'only the server administrators': 'Pas permis',
   'no access to Intercom': 'Pas d’accès à Intercom',
 };
 

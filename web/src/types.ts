@@ -1,8 +1,21 @@
 // Ce que le serveur d'Intercom donne à l'interface.
 
+/** Ce que la personne peut faire. */
+export interface Rights {
+  access: boolean;
+  talk: boolean;
+  /** Changer les touches de ses panels ; des autres. */
+  keys: boolean;
+  keysAll: boolean;
+  /** La matrice, ses ports, les IFB ; les panels ; les partylines. */
+  routing: boolean;
+  panels: boolean;
+  lines: boolean;
+}
+
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string };
-  rights: { access: boolean; talk: boolean; setup: boolean };
+  rights: Rights;
   version: string;
   server: string;
   timezone: string | null;
@@ -80,6 +93,8 @@ export interface PanelItem {
   name: string;
   port: number;
   mine: boolean;
+  /** Elle peut en changer les touches. */
+  edit: boolean;
 }
 
 export interface Panels {
@@ -89,7 +104,8 @@ export interface Panels {
 
 export interface SetupChoices {
   ports: { number: number; name: string }[];
-  panels: { number: number; name: string }[];
+  /** `edit` : elle peut en changer les touches. */
+  panels: { number: number; name: string; edit: boolean }[];
   partylines: { alias: string; name: string }[];
   ifbs: { alias: string; name: string }[];
   pages: number;
@@ -128,6 +144,8 @@ export interface PanelDef {
   user: string;
   group: string;
   keys: number;
+  /** Elle peut en changer les touches. */
+  edit: boolean;
   open: string[];
   uses: number;
 }

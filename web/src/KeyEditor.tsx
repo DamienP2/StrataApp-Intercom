@@ -1,4 +1,4 @@
-// Régler une touche (droit `intercom.setup`) : son alias, son nom, son type et sa cible (un port de
+// Régler une touche (droits `intercom.keys`, `intercom.keys.all`) : son alias, son nom, son type et sa cible (un port de
 // la matrice, un panel, une partyline, un IFB ; plusieurs pour un groupe).
 import { useState } from 'react';
 import { Headphones, Mic } from 'lucide-react';

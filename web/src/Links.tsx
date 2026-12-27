@@ -8,7 +8,7 @@ import { Empty, openContextMenu, toast } from '@strata/ui';
 import { api } from './api';
 import { attempt, two } from './keylib';
 import { IfbEditor, LineEditor, dimName, useConfig } from './Setup';
-import type { Config, IfbDef, LineDef, LinkDef } from './types';
+import type { Config, IfbDef, LineDef, LinkDef, Rights } from './types';
 
 type Kind = 'ifb' | 'pl';
 type Look = 'talk' | 'listen' | 'prog';
@@ -114,7 +114,8 @@ const curve = (x: number, y: number, X: number, Y: number) => {
   return `M${x},${y} C${x + m},${y} ${X - m},${Y} ${X},${Y}`;
 };
 
-function LinksView({ c, kind, reload, onEdit }: { c: Config; kind: Kind; reload: () => void; onEdit: (l: LineDef) => void }) {
+/** `ro` : à voir seulement. */
+function LinksView({ c, kind, ro, reload, onEdit }: { c: Config; kind: Kind; ro: boolean; reload: () => void; onEdit: (l: LineDef) => void }) {
   const board = useRef<HTMLDivElement>(null);
   const [geo, setGeo] = useState<{ w: number; h: number; at: Record<string, [number, number]> }>({ w: 0, h: 0, at: {} });
   const [armed, setArmed] = useState<string | null>(null);
@@ -208,7 +209,7 @@ function LinksView({ c, kind, reload, onEdit }: { c: Config; kind: Kind; reload:
 
   const dot = (id: string) => <i className={`ic-lp ${all.find((w) => w.a === id || w.b === id)?.c ?? ''}`} data-p={id} />;
   const cls = (id: string) => [armed === id && 'on', from && from !== id && (can(id) ? 'can' : 'no')].filter(Boolean).join(' ');
-  const act = (id: string) => ({ 'data-row': id, onClick: () => click(id), onPointerDown: down(id) });
+  const act = (id: string) => (ro ? { 'data-row': id } : { 'data-row': id, onClick: () => click(id), onPointerDown: down(id) });
   const row = (r: Row, right?: boolean) => (
     <button type="button" key={r.id} className={`ic-lr${right ? ' r' : ''} ${cls(r.id)}`} aria-pressed={armed === r.id} {...act(r.id)}>
       {right && dot(r.id)}
@@ -268,7 +269,7 @@ function LinksView({ c, kind, reload, onEdit }: { c: Config; kind: Kind; reload:
           {lines.map((l) => (
             <section className="ic-lcard" key={l.alias}>
               <header>
-                <button type="button" onClick={() => onEdit(l)}>
+                <button type="button" disabled={ro} onClick={() => onEdit(l)}>
                   {kind === 'ifb' ? <Ear size={15} /> : <Users size={15} />}
                   <b>{l.alias}</b>
                   <span>{l.name}</span>
@@ -309,7 +310,7 @@ function LinksView({ c, kind, reload, onEdit }: { c: Config; kind: Kind; reload:
               d && (
                 <g key={`${w.a}>${w.b}`} className={`${w.c}${hi ? ' hi' : armed ? ' dim' : ''}`} data-link={`${w.a}>${w.b}`}>
                   <path d={d} />
-                  {w.c !== 'prog' && <path className="hit" d={d} onClick={(e) => menu(e, w)} />}
+                  {w.c !== 'prog' && !ro && <path className="hit" d={d} onClick={(e) => menu(e, w)} />}
                 </g>
               )
             );
@@ -331,7 +332,7 @@ interface Over {
   says: string;
 }
 
-function MatrixView({ c, reload, onOver }: { c: Config; reload: () => void; onOver: (o: Over | null) => void }) {
+function MatrixView({ c, rights, reload, onOver }: { c: Config; rights: Rights; reload: () => void; onOver: (o: Over | null) => void }) {
   const [at, setAt] = useState('');
   const groups = (
     [
@@ -341,6 +342,8 @@ function MatrixView({ c, reload, onOver }: { c: Config; reload: () => void; onOv
       ['Ports', c.ports.map((p) => ({ t: `port:${p.number}`, n: portOf(p) }))],
     ] as [string, { t: string; n: string }[]][]
   ).filter(([, l]) => l.length);
+  // Ce qu'elle peut relier : les partylines, la matrice et les IFB, ou les touches du panel vers un autre.
+  const may = (edit: boolean, target: string) => (target.startsWith('pl:') ? rights.lines : target.startsWith('panel:') ? edit : rights.routing);
   const flip = (panel: number, target: string, x: { talk?: boolean; listen?: boolean }) => void setLink(c, panel, target, x).then((ok) => ok && reload());
   return (
     <div className="ic-lmw">
@@ -383,10 +386,10 @@ function MatrixView({ c, reload, onOver }: { c: Config; reload: () => void; onOv
                   return (
                     <td key={x.t} className={`${f}${at === `${p.number}>${x.t}` ? ' at' : ''}`} data-cell={`${p.number}>${x.t}`}>
                       <span>
-                        <button type="button" className={k.talk ? 't' : ''} aria-pressed={k.talk} aria-label={`${nameOf(p)} ${says(x.t, true)} ${x.n}`} onMouseEnter={() => over(true)} onClick={() => flip(p.number, x.t, { talk: !k.talk })}>
+                        <button type="button" className={k.talk ? 't' : ''} aria-pressed={k.talk} disabled={!may(p.edit, x.t)} aria-label={`${nameOf(p)} ${says(x.t, true)} ${x.n}`} onMouseEnter={() => over(true)} onClick={() => flip(p.number, x.t, { talk: !k.talk })}>
                           <Mic size={13} />
                         </button>
-                        <button type="button" className={k.listen ? 'l' : ''} aria-pressed={k.listen} aria-label={`${nameOf(p)} écoute ${x.n}`} onMouseEnter={() => over(false)} onClick={() => flip(p.number, x.t, { listen: !k.listen })}>
+                        <button type="button" className={k.listen ? 'l' : ''} aria-pressed={k.listen} disabled={!may(p.edit, x.t)} aria-label={`${nameOf(p)} écoute ${x.n}`} onMouseEnter={() => over(false)} onClick={() => flip(p.number, x.t, { listen: !k.listen })}>
                           <Headphones size={13} />
                         </button>
                       </span>
@@ -404,15 +407,16 @@ function MatrixView({ c, reload, onOver }: { c: Config; reload: () => void; onOv
 
 /* ---------- La page ---------- */
 
-export function LinksPage() {
+export function LinksPage({ rights }: { rights: Rights }) {
   const [c, reload] = useConfig();
   const [matrix, setMatrix] = useState(false);
-  const [kind, setKind] = useState<Kind>('ifb');
+  const [kind, setKind] = useState<Kind>(rights.routing || !rights.lines ? 'ifb' : 'pl');
   const [over, setOver] = useState<Over | null>(null);
   const [ifb, setIfb] = useState<IfbDef | 'new' | null>(null);
   const [line, setLine] = useState<LineDef | 'new' | null>(null);
   if (!c) return null;
   if (!c.panels.length) return <Empty icon={SlidersHorizontal} text="Aucun panel" />;
+  const ro = !(kind === 'ifb' ? rights.routing : rights.lines);
   const edit = (l: LineDef | 'new') => (kind === 'ifb' ? setIfb(l as IfbDef | 'new') : setLine(l));
   return (
     <div className="ic-lk">
@@ -435,13 +439,15 @@ export function LinksPage() {
             </span>
           )
         ) : (
-          <button type="button" className="ic-btn" onClick={() => edit('new')}>
-            <Plus size={15} />
-            {kind === 'ifb' ? 'IFB' : 'Partyline'}
-          </button>
+          !ro && (
+            <button type="button" className="ic-btn" onClick={() => edit('new')}>
+              <Plus size={15} />
+              {kind === 'ifb' ? 'IFB' : 'Partyline'}
+            </button>
+          )
         )}
       </div>
-      {matrix ? <MatrixView c={c} reload={reload} onOver={setOver} /> : <LinksView c={c} kind={kind} reload={reload} onEdit={edit} />}
+      {matrix ? <MatrixView c={c} rights={rights} reload={reload} onOver={setOver} /> : <LinksView c={c} kind={kind} ro={ro} reload={reload} onEdit={edit} />}
       <Foot c={c} kind={matrix ? undefined : kind} setKind={matrix ? undefined : setKind} />
       {ifb && <IfbEditor c={c} l={ifb === 'new' ? null : ifb} onClose={() => setIfb(null)} reload={reload} />}
       {line && <LineEditor c={c} l={line === 'new' ? null : line} onClose={() => setLine(null)} reload={reload} />}

@@ -1,7 +1,8 @@
 //! Les réglages d'Intercom. Dans le Core (`/strata/settings`) : la matrice (son nom), ses canaux
 //! (les ports 4 fils de la ODIN : le flux ST 2110-30 reçu, celui envoyé, et le canal de chacun),
 //! les panels (leur port, à qui ils vont), les partylines et les IFB. Dans Intercom : les touches
-//! de chaque panel (`keys.json`), réglées par ceux qui ont le droit `intercom.setup`.
+//! de chaque panel (`keys.json`), réglées par ceux qui ont le droit `intercom.keys` ou
+//! `intercom.keys.all`.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

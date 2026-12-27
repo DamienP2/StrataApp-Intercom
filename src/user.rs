@@ -115,9 +115,9 @@ mod tests {
         let u = User::from_headers(&h).unwrap();
         assert_eq!((u.display.as_str(), u.admin, u.groups.len()), ("Ann Lévy", false, 2));
         assert!(u.can("intercom.talk"));
-        assert!(!u.can("intercom.setup"));
+        assert!(!u.can("intercom.keys"));
         assert_eq!(decode("100%"), "100%");
         h.insert("x-strata-admin", "1".parse().unwrap());
-        assert!(User::from_headers(&h).unwrap().can("intercom.setup"));
+        assert!(User::from_headers(&h).unwrap().can("intercom.keys"));
     }
 }

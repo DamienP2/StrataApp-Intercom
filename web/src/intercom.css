@@ -831,7 +831,12 @@ input.ic-fd {
   color: #fff;
 }
 
-/* ---------- Les réglages, dans le cadre du Core ---------- */
+/* ---------- Les réglages, dans le cadre du Core (ou dans Intercom : `.ic-setv`) ---------- */
+.ic-setv {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
 .ic-set {
   min-height: 100%;
   box-sizing: border-box;
@@ -1213,7 +1218,10 @@ input.ic-fd {
   gap: 9px;
   padding: 0 14px;
 }
-.ic-lcard header button:hover {
+.ic-lcard header button:disabled {
+  cursor: default;
+}
+.ic-lcard header button:hover:not(:disabled) {
   background: var(--panel-3);
 }
 .ic-lcard header :is(svg, span) {
@@ -1434,7 +1442,11 @@ input.ic-fd {
   opacity: 0.55;
   cursor: pointer;
 }
-.ic-lmx td button:hover {
+.ic-lmx td button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.ic-lmx td button:hover:not(:disabled) {
   opacity: 1;
 }
 .ic-lmx td button.t {

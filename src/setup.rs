@@ -1,5 +1,6 @@
-//! Les pages de réglages, montrées par le Core dans ses onglets : la matrice et ses ports, les
-//! panels, les partylines et les IFB (administrateurs), les touches (droit `intercom.setup`).
+//! Les pages de réglages, montrées par le Core dans ses onglets et, à qui n'est pas administrateur,
+//! par Intercom : la matrice, ses ports et les IFB (`intercom.routing`), les panels
+//! (`intercom.panels`), les partylines (`intercom.lines`), les touches (`intercom.keys`, `.all`).
 //! Chaque fenêtre s'enregistre seule. Une chose renommée ou renumérotée est suivie partout (les
 //! ports des panels et des lignes, les cibles des touches) ; supprimée, ses touches s'effacent.
 //! Les sources et les destinations se règlent dans le Core (Routage) : ici, seulement leur canal.
@@ -18,10 +19,10 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
 use crate::{
+    api::{allowed, keys_of, may_set_keys},
     blocking,
     config::{Ifb, Keys, PanelDef, Partyline, Port, Settings, Target},
     core::{source_of, AudioFlow},
-    strata::admin,
     user::User,
     ApiResult, App,
 };
@@ -42,6 +43,35 @@ pub fn routes() -> Router<Arc<App>> {
 
 fn bad(e: String) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e)
+}
+
+/// Les droits de ces pages.
+const SETTINGS: [&str; 3] = ["intercom.routing", "intercom.panels", "intercom.lines"];
+
+/// Le droit de changer une chose des réglages.
+fn right_of(what: &str) -> Option<&'static str> {
+    match what {
+        "ports" | "ifbs" => Some("intercom.routing"),
+        "panels" => Some("intercom.panels"),
+        "partylines" => Some("intercom.lines"),
+        _ => None,
+    }
+}
+
+fn need(s: &App, me: &User, one: &[&str]) -> ApiResult<()> {
+    if s.access(me) && one.iter().any(|r| me.can(r)) {
+        Ok(())
+    } else {
+        Err((StatusCode::FORBIDDEN, "only the server administrators".into()))
+    }
+}
+
+/// Le droit sur `what` ; inconnu : 404 à qui voit les réglages.
+fn need_for(s: &App, me: &User, what: &str) -> ApiResult<()> {
+    match right_of(what) {
+        Some(r) => need(s, me, &[r]),
+        None => need(s, me, &SETTINGS).and(Err((StatusCode::NOT_FOUND, "not found".into()))),
+    }
 }
 
 /// Le nom d'un son, tel que le Core le montre, et combien de canaux il a (0 : pas su).
@@ -81,7 +111,7 @@ fn from_of(sources: &Value, key: &str) -> &'static str {
 
 /// Tout ce que montrent les pages de réglages.
 async fn config(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    admin(&me)?;
+    need(&s, &me, &SETTINGS)?;
     let s2 = s.clone();
     let (sources, flows, people) = blocking(move || {
         let sources = s2.core.sources().map(|v| (*v).clone()).unwrap_or(Value::Null);
@@ -114,7 +144,7 @@ async fn config(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         })).collect::<Vec<_>>(),
         "panels": set.panels.iter().map(|p| json!({
             "number": p.number, "name": p.name, "port": p.port, "user": p.user, "group": p.group,
-            "keys": cfg.keys.count(p.number), "open": s.hub.openers(p.number), "uses": uses(Target::Panel(p.number)),
+            "keys": cfg.keys.count(p.number), "edit": may_set_keys(p, &me), "open": s.hub.openers(p.number), "uses": uses(Target::Panel(p.number)),
         })).collect::<Vec<_>>(),
         "partylines": set.partylines.iter().map(|l| json!({
             "alias": l.alias, "name": l.name, "port": l.port, "uses": uses(Target::Pl(l.alias.clone())),
@@ -129,14 +159,15 @@ async fn config(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
                 "groupTalk": l.group_talk, "groupListen": l.group_listen,
             })).collect::<Vec<_>>()
         }).collect::<Vec<_>>(),
-        "users": names("users"),
-        "groups": names("groups"),
+        // Les personnes et leurs groupes : pour donner un panel.
+        "users": if me.can("intercom.panels") { names("users") } else { Vec::new() },
+        "groups": if me.can("intercom.panels") { names("groups") } else { Vec::new() },
     })))
 }
 
 /// Les niveaux des réglages, dix fois par seconde quand ils changent (WebSocket).
 async fn levels(State(s): State<Arc<App>>, me: User, up: WebSocketUpgrade) -> ApiResult<Response> {
-    admin(&me)?;
+    need(&s, &me, &SETTINGS)?;
     Ok(up.on_upgrade(move |socket| feed(s, socket)))
 }
 
@@ -171,7 +202,7 @@ struct MatrixBody {
 }
 
 async fn put_matrix(State(s): State<Arc<App>>, me: User, Json(b): Json<MatrixBody>) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need(&s, &me, &["intercom.routing"])?;
     s.edit(|set, _| {
         (set.matrix, set.link, set.vox) = (b.matrix, b.link, b.vox);
         Ok(())
@@ -191,7 +222,12 @@ struct LinkBody {
 
 /// Ce qu'un panel peut faire avec une cible (la page Liaisons) : ses touches suivent.
 async fn put_link(State(s): State<Arc<App>>, me: User, Json(b): Json<LinkBody>) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    match &b.target {
+        Target::Pl(_) => need(&s, &me, &["intercom.lines"])?,
+        Target::Port(_) | Target::Ifb(_) => need(&s, &me, &["intercom.routing"])?,
+        // Un panel vers un autre : ce n'est qu'une touche.
+        Target::Panel(_) => drop(keys_of(&s, &s.hub.config().settings, &me, b.panel)?),
+    }
     s.edit(|set, keys| {
         if set.panel(b.panel).is_none() || !set.has(&b.target) || b.target == Target::Panel(b.panel) {
             return Err("not found".into());
@@ -355,7 +391,7 @@ fn delete_item(set: &mut Settings, keys: &mut Keys, what: &str, id: &str) -> Res
 }
 
 async fn create(State(s): State<Arc<App>>, me: User, Path(what): Path<String>, Json(v): Json<Value>) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need_for(&s, &me, &what)?;
     s.edit(|set, keys| put_item(set, keys, &what, None, v)).map_err(bad)?;
     tracing::info!("{what}: one added by {}", me.name);
     Ok(StatusCode::NO_CONTENT)
@@ -367,14 +403,14 @@ async fn change(
     Path((what, id)): Path<(String, String)>,
     Json(v): Json<Value>,
 ) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need_for(&s, &me, &what)?;
     s.edit(|set, keys| put_item(set, keys, &what, Some(&id), v)).map_err(bad)?;
     tracing::info!("{what} {id} changed by {}", me.name);
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove(State(s): State<Arc<App>>, me: User, Path((what, id)): Path<(String, String)>) -> ApiResult<StatusCode> {
-    admin(&me)?;
+    need_for(&s, &me, &what)?;
     s.edit(|set, keys| delete_item(set, keys, &what, &id)).map_err(bad)?;
     tracing::info!("{what} {id} removed by {}", me.name);
     Ok(StatusCode::NO_CONTENT)
@@ -392,27 +428,16 @@ fn duplicate_panel(set: &mut Settings, keys: &mut Keys, id: u32) -> Result<u32, 
 }
 
 async fn duplicate(State(s): State<Arc<App>>, me: User, Path(id): Path<u32>) -> ApiResult<Json<Value>> {
-    admin(&me)?;
+    need(&s, &me, &["intercom.panels"])?;
     let n = s.edit(|set, keys| duplicate_panel(set, keys, id)).map_err(bad)?;
     tracing::info!("panel {id} duplicated as {n} by {}", me.name);
     Ok(Json(json!({ "number": n })))
 }
 
-fn can_set_keys(me: &User) -> ApiResult<()> {
-    if me.can("intercom.setup") {
-        Ok(())
-    } else {
-        Err((StatusCode::FORBIDDEN, "you cannot set up the keys".into()))
-    }
-}
-
 /// Les touches d'un panel, sans l'ouvrir (la page Touches des réglages).
 async fn keys(State(s): State<Arc<App>>, me: User, Path(n): Path<u32>) -> ApiResult<Json<Value>> {
-    can_set_keys(&me)?;
     let cfg = s.hub.config();
-    if cfg.settings.panel(n).is_none() {
-        return Err((StatusCode::NOT_FOUND, "no such panel".into()));
-    }
+    keys_of(&s, &cfg.settings, &me, n)?;
     Ok(Json(json!({ "keys": cfg.keys.slots(n) })))
 }
 
@@ -424,7 +449,7 @@ struct Swap {
 
 /// Déplace une touche (sur une autre : elles s'échangent).
 async fn swap(State(s): State<Arc<App>>, me: User, Path(n): Path<u32>, Json(b): Json<Swap>) -> ApiResult<StatusCode> {
-    can_set_keys(&me)?;
+    keys_of(&s, &s.hub.config().settings, &me, n)?;
     s.edit(|set, keys| {
         set.panel(n).ok_or("no such panel")?;
         keys.swap(n, b.from, b.to)
@@ -438,9 +463,14 @@ struct CopyTo {
     to: u32,
 }
 
-/// Copie toutes les touches d'un panel sur un autre, à la place des siennes.
+/// Copie toutes les touches d'un panel sur un autre, à la place des siennes : le droit sur les
+/// touches de l'autre, et voir le premier.
 async fn copy(State(s): State<Arc<App>>, me: User, Path(n): Path<u32>, Json(b): Json<CopyTo>) -> ApiResult<StatusCode> {
-    can_set_keys(&me)?;
+    let cfg = s.hub.config();
+    keys_of(&s, &cfg.settings, &me, b.to)?;
+    if !cfg.settings.panel(n).is_none_or(|p| allowed(p, &me) || may_set_keys(p, &me)) {
+        return Err((StatusCode::FORBIDDEN, "this panel is not yours".into()));
+    }
     s.edit(|set, keys| {
         set.panel(n).and(set.panel(b.to)).filter(|_| n != b.to).ok_or("no such panel")?;
         keys.copy(n, b.to);
@@ -542,5 +572,159 @@ mod tests {
         assert_eq!(flow_view(&Value::Null, &flows, "2110/a")["label"], "x");
         assert_eq!(flow_view(&sources, &flows, "2110/b")["label"], "2110/b");
         assert!(flow_view(&sources, &flows, "").is_null());
+    }
+
+    /// Les droits de la fiche.
+    fn declared() -> Vec<String> {
+        include_str!("../strata-app.toml")
+            .split("[[rights]]")
+            .skip(1)
+            .map(|b| {
+                let id = b.lines().find_map(|l| l.strip_prefix("id = \"")).unwrap();
+                id.trim_end_matches('"').to_string()
+            })
+            .collect()
+    }
+
+    /// Le panel 1 est à u1, le 2 à u2, le 3 à tous.
+    fn test_app(name: &str) -> (Arc<App>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("strata-intercom-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut set, keys) = start();
+        set.panels[0].user = "u1".into();
+        set.panels[1].user = "u2".into();
+        set.panels.push(PanelDef { number: 3, ..Default::default() });
+        let app = App {
+            data_dir: dir.clone(),
+            core: crate::core::Core::new("http://127.0.0.1:9"),
+            hub: crate::hub::Hub::new(set, keys),
+            write: Default::default(),
+            mxl: Default::default(),
+            failed: Default::default(),
+        };
+        (Arc::new(app), dir)
+    }
+
+    /// Une requête de u1 avec ces droits (None : administrateur) : statut et texte.
+    async fn ask(s: &Arc<App>, rights: Option<&[&str]>, method: &str, path: &str, body: Value) -> (u16, String) {
+        use tower::ServiceExt;
+        let mut r = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("x-strata-user-id", "u1")
+            .header("x-strata-admin", if rights.is_none() { "1" } else { "0" });
+        if let Some(l) = rights {
+            r = r.header("x-strata-rights", l.join(","));
+        }
+        let app = routes().merge(crate::api::routes()).with_state(s.clone());
+        let res = app.oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
+        let code = res.status().as_u16();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+        (code, String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// Chaque droit écrit dans le code est dans la fiche, et chacun de la fiche y est.
+    #[test]
+    fn rights_of_the_code_are_the_declared_ones() {
+        let fiche = declared();
+        let mut used = std::collections::BTreeSet::new();
+        for src in [include_str!("api.rs"), include_str!("setup.rs"), include_str!("strata.rs"), include_str!("main.rs")] {
+            let code = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for x in code.split("\"intercom.").skip(1) {
+                let id = format!("intercom.{}", x.split('"').next().unwrap());
+                assert!(fiche.contains(&id), "{id} is not in strata-app.toml");
+                used.insert(id);
+            }
+        }
+        assert_eq!(used.len(), fiche.len(), "{used:?}");
+    }
+
+    /// Chaque geste demande son droit et lui seul (en plus de l'accès).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_gesture_has_its_right() {
+        let (s, dir) = test_app("rights");
+        let fiche = declared();
+        let key = json!({ "key": { "alias": "K", "kind": "direct", "targets": ["port:101"] } });
+        let link = |panel: u32, t: &str| json!({ "panel": panel, "target": t, "talk": true, "listen": true });
+        let (routing, panels, lines, keys, all) = ("intercom.routing", "intercom.panels", "intercom.lines", "intercom.keys", "intercom.keys.all");
+        let gestures: Vec<(&str, &str, &str, Value)> = vec![
+            (routing, "PUT", "/api/config/matrix", json!({ "matrix": "M", "link": "", "vox": -40.0 })),
+            (routing, "POST", "/api/config/ports", json!({ "number": 150 })),
+            (routing, "PUT", "/api/config/ports/150", json!({ "number": 151 })),
+            (routing, "DELETE", "/api/config/ports/151", Value::Null),
+            (routing, "POST", "/api/config/ifbs", json!({ "alias": "IFB 9", "talkers": [2] })),
+            (routing, "PUT", "/api/config/ifbs/IFB%209", json!({ "alias": "IFB 8" })),
+            (routing, "DELETE", "/api/config/ifbs/IFB%208", Value::Null),
+            (routing, "PUT", "/api/config/link", link(2, "ifb:IFB 1")),
+            (routing, "PUT", "/api/config/link", link(2, "port:101")),
+            (panels, "POST", "/api/config/panels", json!({ "number": 50 })),
+            (panels, "PUT", "/api/config/panels/50", json!({ "number": 51 })),
+            (panels, "POST", "/api/config/panels/51/duplicate", Value::Null),
+            (panels, "DELETE", "/api/config/panels/51", Value::Null),
+            (lines, "POST", "/api/config/partylines", json!({ "alias": "PL 9" })),
+            (lines, "PUT", "/api/config/partylines/PL%209", json!({ "alias": "PL 8" })),
+            (lines, "DELETE", "/api/config/partylines/PL%208", Value::Null),
+            (lines, "PUT", "/api/config/link", link(2, "pl:PL 1")),
+            // Ses panels (le sien, celui de tous), puis celui d'un autre.
+            (keys, "PUT", "/api/panels/1/keys/9", key.clone()),
+            (keys, "PUT", "/api/panels/3/keys/9", key.clone()),
+            (keys, "GET", "/api/panels/1/keys", Value::Null),
+            (keys, "POST", "/api/panels/1/swap", json!({ "from": 9, "to": 10 })),
+            (keys, "POST", "/api/panels/1/copy", json!({ "to": 3 })),
+            (keys, "PUT", "/api/config/link", link(1, "panel:3")),
+            (all, "PUT", "/api/panels/2/keys/9", key),
+            (all, "GET", "/api/panels/2/keys", Value::Null),
+            (all, "POST", "/api/panels/2/swap", json!({ "from": 9, "to": 10 })),
+            (all, "POST", "/api/panels/1/copy", json!({ "to": 2 })),
+            (all, "PUT", "/api/config/link", link(2, "panel:3")),
+        ];
+        for (right, method, path, body) in &gestures {
+            let at = format!("{right} {method} {path}");
+            let others: Vec<&str> = fiche.iter().map(String::as_str).filter(|r| r != right).collect();
+            let (code, text) = ask(&s, Some(&others), method, path, body.clone()).await;
+            assert_eq!(code, 403, "{at} without the right: {text}");
+            assert_eq!(ask(&s, Some(&[*right]), method, path, body.clone()).await.0, 403, "{at} without the access");
+            let (code, text) = ask(&s, Some(&["intercom.access", *right]), method, path, body.clone()).await;
+            assert!(code == 200 || code == 204, "{at} with it: {code} {text}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Ce que chacun voit : les panels à ouvrir, ceux à régler, les réglages, les personnes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_one_sees_his_part() {
+        let (s, dir) = test_app("sees");
+        let numbers = |text: &str, edit: bool| -> Vec<u64> {
+            let v: Value = serde_json::from_str(text).unwrap();
+            let l = v["panels"].as_array().unwrap().iter().filter(|p| !edit || p["edit"] == true);
+            l.map(|p| p["number"].as_u64().unwrap()).collect()
+        };
+        let get = |rights: &'static [&'static str], path: &'static str| {
+            let s = s.clone();
+            async move { ask(&s, Some(rights), "GET", path, Value::Null).await }
+        };
+        // Régler les touches des autres n'ouvre pas leurs panels.
+        assert_eq!(numbers(&get(&["intercom.access", "intercom.keys.all"], "/api/panels").await.1, false), [1, 3]);
+        // Les siens d'abord.
+        assert_eq!(numbers(&get(&["intercom.access", "intercom.open.all"], "/api/panels").await.1, false), [1, 3, 2]);
+        assert_eq!(numbers(&get(&["intercom.access", "intercom.keys"], "/api/setup").await.1, true), [1, 3]);
+        assert_eq!(numbers(&get(&["intercom.access", "intercom.keys.all"], "/api/setup").await.1, true), [2]);
+        assert_eq!(get(&["intercom.access", "intercom.open.all"], "/api/setup").await.0, 403);
+        // Copier demande aussi de voir le panel copié.
+        let copy = |rights: &'static [&'static str]| ask(&s, Some(rights), "POST", "/api/panels/2/copy", json!({ "to": 1 }));
+        assert_eq!(copy(&["intercom.access", "intercom.keys"]).await.0, 403);
+        assert_eq!(copy(&["intercom.access", "intercom.keys", "intercom.open.all"]).await.0, 204);
+        assert_eq!(copy(&["intercom.access", "intercom.keys", "intercom.keys.all"]).await.0, 204);
+        // Les réglages : avec un de leurs droits ; pas avec ceux des touches.
+        for r in [&["intercom.access", "intercom.routing"], &["intercom.access", "intercom.panels"], &["intercom.access", "intercom.lines"]] {
+            assert_eq!(ask(&s, Some(r), "GET", "/api/config", Value::Null).await.0, 200);
+        }
+        let keys: &[&str] = &["intercom.access", "intercom.talk", "intercom.keys", "intercom.keys.all", "intercom.open.all"];
+        assert_eq!(ask(&s, Some(keys), "GET", "/api/config", Value::Null).await.0, 403);
+        assert_eq!(ask(&s, Some(keys), "POST", "/api/config/other", json!({})).await.0, 403);
+        assert_eq!(ask(&s, None, "POST", "/api/config/other", json!({})).await.0, 404);
+        assert_eq!(ask(&s, None, "GET", "/api/config", Value::Null).await.0, 200);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

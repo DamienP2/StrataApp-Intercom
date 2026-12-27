@@ -14,7 +14,7 @@ dans AZedit.
   off, couper micro.
 - **Partylines** : parler et écouter sur chaque ligne, qui y est ; si une touche du panel la joint,
   selon ce qu'elle permet.
-- **Modifier** (droit de configurer) : glisser un panel, un port, une partyline ou un IFB sur une
+- **Modifier** (droit sur les touches de ce panel) : glisser un panel, un port, une partyline ou un IFB sur une
   case, déplacer une touche (d'une page à l'autre aussi), cliquer pour la régler.
 - **Téléphone** : bandeau d'appel, pages, touches sur 2 colonnes, volume, casque, couper micro.
 
@@ -48,7 +48,8 @@ ils ne sont pas nuls. Core 0.5.153 au moins (anneau MXL de 500 ms).
 Dans le Core :
 
 - *Entrées* et *Sorties* : les flux ST 2110 son échangés avec la passerelle.
-- Plugin *Intercom*, des pages du plugin (`src/setup.rs`, `web/src/Setup.tsx`) qui enregistrent
+- Plugin *Intercom* (administrateurs ; les autres, avec un de ces droits, ont les mêmes pages dans
+  Intercom, par la roue du menu), des pages du plugin (`src/setup.rs`, `web/src/Setup.tsx`) qui enregistrent
   aussitôt :
   - **Matrice** : nom, lien, seuil d'appel ; les ports, ce qu'ils reçoivent et envoient avec leur
     niveau, qui s'en sert ;
@@ -73,8 +74,23 @@ visaient que lui (leur nombre est montré avant).
 Dans la passerelle : les flux de l'ODIN (Dante) vers Strata en ST 2110-30, et ceux de Strata vers
 l'ODIN. Dans AZedit : chaque port 4 fils routé vers les panels et partylines réels.
 
-Droits (groupe Intercom) : `intercom.access` (accès), `intercom.talk` (parler),
-`intercom.setup` (tous les panels, réglage des touches).
+## Droits
+
+Chaque route demande `intercom.access` (voir) et le droit de son geste ; un administrateur les a tous.
+
+| Droit | Geste |
+|---|---|
+| `intercom.talk` | parler |
+| `intercom.keys` | changer les touches de ses panels (les siens, ceux de son groupe, ceux de tous) |
+| `intercom.keys.all` | changer les touches des autres panels, sans les ouvrir |
+| `intercom.open.all` | ouvrir tous les panels |
+| `intercom.routing` | la matrice, ses ports, les IFB, leurs liaisons |
+| `intercom.panels` | créer, changer, dupliquer, supprimer un panel |
+| `intercom.lines` | les partylines et leurs liaisons |
+
+Dans *Liaisons*, un panel vers un autre est une touche : le droit sur les touches de ce panel.
+« Copier vers… » demande le droit sur les touches du panel remplacé et de voir l'autre. Relier un
+port ou un programme à un son se fait dans le Core (administrateurs).
 
 ## Développement
 

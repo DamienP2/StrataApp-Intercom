@@ -1,6 +1,7 @@
 // La coquille d'Intercom : la barre du haut (le panel au milieu ; heure, matrice, personne), le menu
 // à gauche (Panel, Partylines, Réglages), la vue et la colonne de droite au bureau ; le panel seul
-// au téléphone. Les pages des réglages (`Setup.tsx`) s'ouvrent dans les onglets du Core.
+// au téléphone. Les pages des réglages (`Setup.tsx`) s'ouvrent dans les onglets du Core ; qui a un
+// de leurs droits sans être administrateur (les réglages du Core lui sont fermés) les ouvre ici.
 import { useEffect, useState } from 'react';
 import type React from 'react';
 import { LayoutGrid, Lock, Pencil, Settings, Users } from 'lucide-react';
@@ -19,7 +20,7 @@ import { usePoll } from './poll';
 import { openPanel, useIc } from './session';
 import { KeysPage, LinesPage, MatrixPage, PanelsPage } from './Setup';
 import { Side } from './Side';
-import type { Me, Panels, SetupChoices } from './types';
+import type { Me, Panels, Rights, SetupChoices } from './types';
 
 const PANEL_KEY = 'intercom.panel';
 
@@ -66,13 +67,42 @@ export function App() {
       .catch(() => setTimeout(() => location.reload(), 3000));
   }, []);
   if (!me) return null;
-  const Page = PAGES[location.pathname];
-  if (Page) return <Page />;
+  const page = PAGES.find((p) => p.path === location.pathname);
+  if (page) return page.may(me.rights) ? <page.View rights={me.rights} /> : <Empty icon={Lock} text="Pas d’accès" />;
   return <Main me={me} />;
 }
 
-/** Les pages des réglages, montrées par le Core dans ses onglets. */
-const PAGES: Record<string, () => React.ReactNode> = { '/matrice': MatrixPage, '/panels': PanelsPage, '/lignes': LinesPage, '/touches': () => <KeysPage />, '/liaisons': LinksPage };
+/** Les pages des réglages, montrées par le Core dans ses onglets, et qui les ouvre. */
+const PAGES: { path: string; name: string; may: (r: Rights) => boolean; View: (p: { rights: Rights }) => React.ReactNode }[] = [
+  { path: '/matrice', name: 'Matrice', may: (r) => r.routing, View: () => <MatrixPage /> },
+  { path: '/panels', name: 'Panels', may: (r) => r.panels, View: () => <PanelsPage /> },
+  { path: '/lignes', name: 'Lignes', may: (r) => r.routing || r.lines, View: LinesPage },
+  { path: '/touches', name: 'Touches', may: (r) => r.keys || r.keysAll, View: () => <KeysPage /> },
+  { path: '/liaisons', name: 'Liaisons', may: (r) => r.routing || r.lines, View: LinksPage },
+];
+
+/** Les réglages dans Intercom, en onglets : les mêmes pages que dans le Core. */
+function SettingsView({ rights }: { rights: Rights }) {
+  const pages = PAGES.filter((p) => p.may(rights));
+  const [path, setPath] = useState(pages[0].path);
+  const page = pages.find((p) => p.path === path) ?? pages[0];
+  return (
+    <>
+      <div className="ic-bar">
+        <div className="ic-tabs" role="tablist">
+          {pages.map((p) => (
+            <button key={p.path} type="button" role="tab" aria-selected={p === page} className={p === page ? 'on' : ''} onClick={() => setPath(p.path)}>
+              {p.name}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="ic-setv">
+        <page.View key={page.path} rights={rights} />
+      </div>
+    </>
+  );
+}
 
 /** Le panel choisi : celui gardé dans ce navigateur s'il est permis, sinon le sien, sinon le premier. */
 function usePanel(list: Panels | null, talk: boolean): [number | null, (n: number) => void] {
@@ -99,11 +129,13 @@ function Main({ me }: { me: Me }) {
   const st = useIc((s) => s.state);
   const online = useIc((s) => s.online);
   const narrow = useNarrow();
-  const [view, setView] = useState<'panel' | 'pl'>('panel');
+  const [view, setView] = useState<'panel' | 'pl' | 'set'>('panel');
   const [open, setPage] = useState(0);
-  const [edit, setEdit] = useState(false);
+  const [want, setEdit] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
-  const [choices] = usePoll<SetupChoices>(edit && me.rights.setup ? '/api/setup' : null, 10_000);
+  const canEdit = !!list?.panels.find((p) => p.number === panel)?.edit;
+  const edit = want && canEdit;
+  const [choices] = usePoll<SetupChoices>(edit ? '/api/setup' : null, 10_000);
   // Le son démarre au premier geste (le navigateur l'exige) ; le micro, pour qui peut parler.
   useEffect(() => {
     const go = () => void audio.start(me.rights.talk);
@@ -128,6 +160,9 @@ function Main({ me }: { me: Me }) {
   if (narrow) return live ? <Phone st={live} title={who} canTalk={canTalk} page={page} onPage={setPage} /> : <div className="ic-phone">{none}</div>;
   const matrix = live?.matrix ?? { name: list?.matrix.name ?? 'ODIN 1', link: list?.matrix.link ?? '', state: 'off' as const };
   const settings = me.user.admin && me.cockpit ? new URL('reglages/applis/intercom', new URL(me.cockpit, location.href)).toString() : null;
+  // Ses touches se changent dans la vue Panel ; les réglages, avec un des autres droits.
+  const r = me.rights;
+  const here = !me.user.admin && r.access && (r.keysAll || r.routing || r.panels || r.lines);
   return (
     <div className="ic">
       <TopBar
@@ -156,9 +191,16 @@ function Main({ me }: { me: Me }) {
               <Settings size={18} />
             </button>
           )}
+          {here && (
+            <button type="button" className={view === 'set' ? 'on' : ''} title="Réglages" aria-label="Réglages" onClick={() => setView('set')}>
+              <Settings size={18} />
+            </button>
+          )}
         </nav>
         <main>
-          {!live ? (
+          {view === 'set' ? (
+            <SettingsView rights={r} />
+          ) : !live ? (
             none
           ) : view === 'pl' ? (
             <Partylines st={live} canTalk={canTalk} />
@@ -167,7 +209,7 @@ function Main({ me }: { me: Me }) {
               <div className="ic-bar">
                 <PageTabs keys={live.keys} pages={live.pages} perPage={live.perPage} page={page} onPage={setPage} edit={edit} />
                 <span className="ic-sp" />
-                {me.rights.setup && (
+                {canEdit && (
                   <button type="button" className={`ic-btn ghost${edit ? ' on' : ''}`} aria-pressed={edit} onClick={() => setEdit(!edit)}>
                     <Pencil size={15} />
                     Modifier
@@ -182,7 +224,7 @@ function Main({ me }: { me: Me }) {
             </>
           )}
         </main>
-        {live && <Side st={live} canTalk={canTalk} tz={me.timezone} />}
+        {live && view !== 'set' && <Side st={live} canTalk={canTalk} tz={me.timezone} />}
       </div>
       {live && editing !== null && <KeyEditor panel={live.panel.number} slot={editing} current={live.keys[editing] ?? null} onClose={() => setEditing(null)} />}
     </div>

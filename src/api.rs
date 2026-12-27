@@ -1,4 +1,4 @@
-//! L'API de l'interface : les panels de la personne, les touches (droit `intercom.setup`), et le
+//! L'API de l'interface : les panels de la personne, les touches (`intercom.keys`, `intercom.keys.all`), et le
 //! WebSocket d'un panel (`/api/ws?panel=7`).
 //!
 //! Le WebSocket porte le son et l'état. Du navigateur : binaire `[1, PCM…]` (son micro, PCM 16
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
 use crate::{
-    config::{Key, PanelDef, KEYS, PAGES},
+    config::{Key, PanelDef, Settings, KEYS, PAGES},
     hub::Cmd,
     mix,
     user::User,
@@ -54,9 +54,30 @@ pub fn rank(p: &PanelDef, u: &User) -> Option<u8> {
 }
 
 /// Peut-elle ouvrir ce panel ? Les siens, ceux de ses groupes, ceux de tous ; tous avec
-/// `intercom.setup`.
+/// `intercom.open.all`.
 pub fn allowed(p: &PanelDef, u: &User) -> bool {
-    u.can("intercom.setup") || rank(p, u).is_some()
+    u.can("intercom.open.all") || rank(p, u).is_some()
+}
+
+/// Peut-elle changer les touches de ce panel ? Les siens (ceux de ses groupes et de tous
+/// compris) avec `intercom.keys`, les autres avec `intercom.keys.all`.
+pub fn may_set_keys(p: &PanelDef, u: &User) -> bool {
+    u.can(if rank(p, u).is_some() { "intercom.keys" } else { "intercom.keys.all" })
+}
+
+/// Le panel `n`, si elle peut en changer les touches.
+pub fn keys_of<'a>(s: &App, set: &'a Settings, me: &User, n: u32) -> ApiResult<&'a PanelDef> {
+    let no = || forbidden("you cannot set up the keys");
+    // Qui n'a aucun des deux droits n'apprend pas quels panels existent.
+    if !s.access(me) || !(me.can("intercom.keys") || me.can("intercom.keys.all")) {
+        return Err(no());
+    }
+    let p = set.panel(n).ok_or((StatusCode::NOT_FOUND, "no such panel".to_string()))?;
+    if may_set_keys(p, me) {
+        Ok(p)
+    } else {
+        Err(no())
+    }
 }
 
 /// Les panels qu'elle peut ouvrir, les siens d'abord.
@@ -75,7 +96,7 @@ async fn panels(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     l.sort_by_key(|(p, r)| (std::cmp::Reverse(*r), p.number));
     let list: Vec<Value> = l
         .iter()
-        .map(|(p, r)| json!({ "number": p.number, "name": p.name, "port": p.port, "mine": *r >= 2 }))
+        .map(|(p, r)| json!({ "number": p.number, "name": p.name, "port": p.port, "mine": *r >= 2, "edit": may_set_keys(p, &me) }))
         .collect();
     Ok(Json(json!({
         "matrix": { "name": cfg.settings.matrix, "link": cfg.settings.link },
@@ -83,16 +104,17 @@ async fn panels(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     })))
 }
 
-/// Ce qu'une touche peut joindre (l'éditeur des touches).
+/// Ce qu'une touche peut joindre (l'éditeur des touches) ; `edit` : les panels dont elle peut
+/// changer les touches.
 async fn setup(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    if !me.can("intercom.setup") {
+    if !s.access(&me) || !(me.can("intercom.keys") || me.can("intercom.keys.all")) {
         return Err(forbidden("you cannot set up the keys"));
     }
     let cfg = s.hub.config();
     let set = &cfg.settings;
     Ok(Json(json!({
         "ports": set.ports.iter().map(|p| json!({ "number": p.number, "name": p.name })).collect::<Vec<_>>(),
-        "panels": set.panels.iter().map(|p| json!({ "number": p.number, "name": p.name })).collect::<Vec<_>>(),
+        "panels": set.panels.iter().map(|p| json!({ "number": p.number, "name": p.name, "edit": may_set_keys(p, &me) })).collect::<Vec<_>>(),
         "partylines": set.partylines.iter().map(|l| json!({ "alias": l.alias, "name": l.name })).collect::<Vec<_>>(),
         "ifbs": set.ifbs.iter().map(|l| json!({ "alias": l.alias, "name": l.name })).collect::<Vec<_>>(),
         "pages": PAGES,
@@ -112,13 +134,8 @@ async fn set_key(
     Path((n, slot)): Path<(u32, usize)>,
     Json(b): Json<KeyBody>,
 ) -> ApiResult<Json<Value>> {
-    if !me.can("intercom.setup") {
-        return Err(forbidden("you cannot set up the keys"));
-    }
     let cfg = s.hub.config();
-    if cfg.settings.panel(n).is_none() {
-        return Err((StatusCode::NOT_FOUND, "no such panel".into()));
-    }
+    keys_of(&s, &cfg.settings, &me, n)?;
     let key = match b.key {
         Some(k) => {
             let k = k.check().map_err(|e| (StatusCode::BAD_REQUEST, e))?;
@@ -241,7 +258,15 @@ mod tests {
         assert_eq!(rank(&p("u2", ""), &u), None);
         assert_eq!(rank(&p("", "g2"), &u), None);
         assert!(!allowed(&p("u2", ""), &u));
-        let setup = User { rights: Some(vec!["intercom.setup".into()]), ..u.clone() };
-        assert!(allowed(&p("u2", ""), &setup));
+        let with = |r: &str| User { rights: Some(vec![r.into()]), ..u.clone() };
+        assert!(allowed(&p("u2", ""), &with("intercom.open.all")));
+        assert!(!allowed(&p("u2", ""), &with("intercom.keys.all")));
+        // Ses touches : les siennes, celles de son groupe, celles de tous ; pas celles des autres.
+        let (mine, all) = (with("intercom.keys"), with("intercom.keys.all"));
+        for (user, group) in [("u1", ""), ("", "g1"), ("", "")] {
+            assert!(may_set_keys(&p(user, group), &mine) && !may_set_keys(&p(user, group), &all));
+        }
+        assert!(!may_set_keys(&p("u2", ""), &mine) && may_set_keys(&p("u2", ""), &all));
+        assert!(!may_set_keys(&p("u2", ""), &with("intercom.open.all")));
     }
 }
