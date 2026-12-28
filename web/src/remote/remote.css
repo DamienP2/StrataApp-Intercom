@@ -70,7 +70,7 @@
   color: var(--accent);
 }
 .rm-chk em.no {
-  color: var(--air);
+  color: var(--live);
 }
 .rm-go {
   flex: none;
