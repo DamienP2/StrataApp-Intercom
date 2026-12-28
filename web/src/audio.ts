@@ -38,6 +38,8 @@ class PanelAudio {
   private starting: Promise<void> | null = null;
   private wantMic = false;
   private ducked = false;
+  /** L'écho toujours annulé (à distance : on ne sait pas s'il y a un casque). */
+  echo = false;
   private subs = new Set<Fn>();
   /** La crête du micro (0 à 1), à jour vingt fois par seconde. */
   micPeak = 0;
@@ -83,7 +85,7 @@ class PanelAudio {
       ctx = new AudioContext({ latencyHint: 'interactive' });
     }
     this.ctx = ctx;
-    await ctx.audioWorklet.addModule('/worklet.js');
+    await ctx.audioWorklet.addModule(location.pathname.startsWith('/l/') ? '/l/worklet.js' : '/worklet.js');
     const play = new AudioWorkletNode(ctx, 'ic-play', { numberOfInputs: 0, outputChannelCount: [2] });
     play.port.onmessage = (e) => {
       if (typeof e.data?.peak === 'number') this.outPeak = e.data.peak;
@@ -108,7 +110,7 @@ class PanelAudio {
     const hp = this.output === 'hp';
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: hp, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        audio: { echoCancellation: hp || this.echo, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
       this.closeMic();
       this.stream = stream;
@@ -141,6 +143,32 @@ class PanelAudio {
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.micPeak = 0;
+  }
+
+  /** Trois notes, pour vérifier son casque. */
+  chime() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    [523, 659, 784].forEach((f, i) => {
+      const at = ctx.currentTime + 0.05 + i * 0.16;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.25, at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, at + 0.5);
+      o.connect(g).connect(ctx.destination);
+      o.start(at);
+      o.stop(at + 0.55);
+    });
+  }
+
+  /** Le micro rendu au téléphone (le panel à distance se ferme). */
+  release() {
+    this.closeMic();
+    this.mic = 'off';
+    this.wantMic = false;
+    this.changed();
   }
 
   /** Le son reçu du serveur : [2, PCM…]. */

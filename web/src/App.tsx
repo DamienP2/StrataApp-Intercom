@@ -16,6 +16,7 @@ import { LinksPage } from './Links';
 import { Partylines } from './Partylines';
 import { Phone } from './Phone';
 import { MatrixPill } from './Pill';
+import { useNarrow } from './narrow';
 import { usePoll } from './poll';
 import { openPanel, useIc } from './session';
 import { KeysPage, LinesPage, MatrixPage, PanelsPage } from './Setup';
@@ -39,19 +40,6 @@ function keepPanel(n: number) {
   } catch {
     /* rien à garder */
   }
-}
-
-/** L'écran est-il celui d'un téléphone ? */
-function useNarrow(): boolean {
-  const q = '(max-width: 760px)';
-  const [n, setN] = useState(() => matchMedia(q).matches);
-  useEffect(() => {
-    const m = matchMedia(q);
-    const on = () => setN(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
-  return n;
 }
 
 export function App() {

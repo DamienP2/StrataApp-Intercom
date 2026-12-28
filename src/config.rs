@@ -39,6 +39,10 @@ pub struct PanelDef {
     pub port: u32,
     pub user: String,
     pub group: String,
+    /// À distance (`remote.rs`) : le secret de son adresse, sans compte Strata ; vide, le panel ne
+    /// s'ouvre que dans Strata.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote: String,
 }
 
 /// Une partyline de Strata, reliée ou non à un port de la ODIN (une partyline de la ODIN).
@@ -175,7 +179,14 @@ impl Settings {
             seen.push(p.number);
             true
         });
+        let mut seen: Vec<String> = Vec::new();
         for p in &mut self.panels {
+            // Une adresse n'ouvre qu'un panel.
+            if seen.contains(&p.remote) {
+                p.remote.clear();
+            } else if !p.remote.is_empty() {
+                seen.push(p.remote.clone());
+            }
             p.name = p.name.trim().to_string();
             if !ports.contains(&p.port) {
                 p.port = 0;

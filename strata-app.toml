@@ -6,6 +6,15 @@ port = 8108
 access = "/strata/access"
 settings = "/strata/settings"
 
+# Un panel ouvert à distance (`/l/<adresse>`), sans compte Strata.
+[relay]
+public = ["/l/"]
+
+# Par Strata Gate (Core › Gate).
+[gate]
+path = "/strata/gate"
+text = "Les panels à distance"
+
 [requires]
 core = ">=0.5.222, <1"
 

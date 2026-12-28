@@ -8,7 +8,7 @@ import { MatrixPill } from './Pill';
 import { MuteButton, ReplyButton, VolumeRow, useAudio } from './Side';
 import type { PanelState } from './types';
 
-export function Phone({ st, title, canTalk, page, onPage }: { st: PanelState; title: React.ReactNode; canTalk: boolean; page: number; onPage: (p: number) => void }) {
+export function Phone({ st, title, end, canTalk, page, onPage }: { st: PanelState; title: React.ReactNode; end?: React.ReactNode; canTalk: boolean; page: number; onPage: (p: number) => void }) {
   useAudio();
   const call = st.calls[0];
   const ringing = call && call.state === 'active' && !call.answered;
@@ -19,6 +19,7 @@ export function Phone({ st, title, canTalk, page, onPage }: { st: PanelState; ti
         {title}
         <span className="ic-sp" />
         <MatrixPill m={st.matrix} short />
+        {end}
       </header>
       {(ringing || st.reply?.on) && <ReplyButton st={st} canTalk={canTalk} />}
       <PageTabs keys={st.keys} pages={st.pages} perPage={st.perPage} page={page} onPage={onPage} />

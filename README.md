@@ -18,6 +18,11 @@ dans AZedit.
   case, déplacer une touche (d'une page à l'autre aussi), cliquer pour la régler.
 - **Téléphone** : bandeau d'appel, pages, touches sur 2 colonnes, volume, casque, couper micro.
 
+- **À distance** (`src/remote.rs`, `web/src/remote/`) : un réglage du panel. Il a alors sa propre
+  adresse (`/l/<16 caractères>`), sans compte Strata, au téléphone ou sur un ordinateur, et se
+  conduit comme en régie : touches, appels, répondre, écoutes. Une seule personne à la fois ; on la
+  coupe depuis *Panels* ou depuis *Core › Gate*. Dehors, il passe par Strata Gate.
+
 Une touche permet de parler, d'écouter, ou les deux (`canTalk`, `canListen` ; pas dit : les deux).
 Un droit retiré coupe tout de suite, et le micro ne se rouvre pas quand il revient.
 
@@ -53,7 +58,8 @@ Dans le Core :
   aussitôt :
   - **Matrice** : nom, lien, seuil d'appel ; les ports, ce qu'ils reçoivent et envoient avec leur
     niveau, qui s'en sert ;
-  - **Panels** : port, utilisateur ou groupe, qui l'a ouvert ; dupliquer (avec ses touches, sans
+  - **Panels** : port, utilisateur ou groupe, à distance (son adresse, en changer, couper), qui l'a
+    ouvert ; dupliquer (avec ses touches, sans
     port) ;
   - **Lignes** : partylines et IFB ;
   - **Touches** : les touches de chaque panel ; « Copier vers… » un autre panel (sauf la touche qui

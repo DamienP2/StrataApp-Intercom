@@ -54,7 +54,7 @@ impl Core {
         Core { base: base.trim_end_matches('/').to_string(), agent, cache: Mutex::new(Cache::default()) }
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    pub fn get(&self, path: &str) -> Result<Value, String> {
         let url = format!("{}{path}", self.base);
         let mut res = self
             .agent

@@ -143,6 +143,9 @@ export interface PanelDef {
   port: number;
   user: string;
   group: string;
+  /** À distance : le chemin de son adresse ; null, non. Ouvert de dehors depuis (secondes). */
+  remote: string | null;
+  away: number | null;
   keys: number;
   /** Elle peut en changer les touches. */
   edit: boolean;
@@ -170,6 +173,8 @@ export interface LinkDef {
   groupListen: string | null;
 }
 export interface Config {
+  /** Strata Gate, par où passent les panels à distance ; null : le réseau local seulement. */
+  gate: { url: string; connected: boolean } | null;
   matrix: string;
   link: string;
   vox: number;

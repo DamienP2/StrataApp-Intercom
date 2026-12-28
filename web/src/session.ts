@@ -21,6 +21,10 @@ export const useIc = create<Ic>(() => ({ panel: null, state: null, lv: [], pl: [
 let ws: WebSocket | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let canTalk = false;
+/** Où s'ouvre un panel ; `remote/` a sa propre adresse. */
+let where = (panel: number) => `/api/ws?panel=${panel}`;
+/** Refermé par le serveur, et pourquoi : on ne revient pas tout seul. */
+let ended: ((why: string) => void) | null = null;
 /** Des appuis en cours (le micro part avant que le serveur le dise). */
 let pressing = 0;
 
@@ -37,7 +41,7 @@ audio.onMic = (ab) => {
 
 function connect(panel: number) {
   clearTimeout(timer);
-  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?panel=${panel}`);
+  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${where(panel)}`);
   sock.binaryType = 'arraybuffer';
   ws = sock;
   sock.onopen = () => useIc.setState({ online: true });
@@ -52,7 +56,7 @@ function connect(panel: number) {
       if (new Uint8Array(e.data, 0, 1)[0] === 2) audio.feed(e.data);
       return;
     }
-    let m: { t?: string; error?: string; lv?: number[]; pl?: number[] } & Partial<PanelState>;
+    let m: { t?: string; error?: string; why?: string; lv?: number[]; pl?: number[] } & Partial<PanelState>;
     try {
       m = JSON.parse(e.data as string);
     } catch {
@@ -64,11 +68,23 @@ function connect(panel: number) {
       audio.setTalking(st.talking);
     } else if (m.t === 'lv') {
       useIc.setState({ lv: m.lv ?? [], pl: m.pl ?? [] });
+    } else if (m.t === 'end') {
+      closePanel();
+      ended?.(m.why ?? '');
     } else if (m.t === 'error' && m.error) {
       toast(serverError(m.error), 'error');
     }
   };
 }
+
+/** Ouvre un panel à distance (`remote/`), par son adresse. */
+export function openRemote(path: string, onEnd: (why: string) => void) {
+  where = () => path;
+  ended = onEnd;
+  openPanel(0, true);
+}
+
+export const closePanel = () => openPanel(null, false);
 
 /** Ouvre un panel (null : aucun). */
 export function openPanel(panel: number | null, talk: boolean) {

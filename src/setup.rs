@@ -135,6 +135,7 @@ async fn config(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
             .collect()
     };
     Ok(Json(json!({
+        "gate": s.remotes.way(),
         "matrix": set.matrix,
         "link": set.link,
         "vox": set.vox,
@@ -144,7 +145,8 @@ async fn config(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         })).collect::<Vec<_>>(),
         "panels": set.panels.iter().map(|p| json!({
             "number": p.number, "name": p.name, "port": p.port, "user": p.user, "group": p.group,
-            "keys": cfg.keys.count(p.number), "edit": may_set_keys(p, &me), "open": s.hub.openers(p.number), "uses": uses(Target::Panel(p.number)),
+            "remote": if p.remote.is_empty() { Value::Null } else { json!(crate::remote::path(&p.remote)) },
+            "away": s.remotes.since(p.number), "keys": cfg.keys.count(p.number), "edit": may_set_keys(p, &me), "open": s.hub.openers(p.number), "uses": uses(Target::Panel(p.number)),
         })).collect::<Vec<_>>(),
         "partylines": set.partylines.iter().map(|l| json!({
             "alias": l.alias, "name": l.name, "port": l.port, "uses": uses(Target::Pl(l.alias.clone())),
@@ -305,11 +307,19 @@ fn put_item(set: &mut Settings, keys: &mut Keys, what: &str, old: Option<&str>, 
             }
         }
         "panels" => {
-            let p: PanelDef = read(v)?;
+            // À distance ou non : son adresse se fait ici, et reste la même. Pas dit : rien ne change.
+            let away = v.get("away").and_then(Value::as_bool);
+            let mut p: PanelDef = read(v)?;
             if p.number == 0 {
                 return Err("a number is needed".into());
             }
             let o = old.map(number).transpose()?;
+            let before = o.and_then(|n| set.panel(n)).map(|p| p.remote.clone()).unwrap_or_default();
+            p.remote = match away {
+                Some(false) => String::new(),
+                Some(true) if before.is_empty() => crate::remote::token(),
+                _ => before,
+            };
             let n = p.number;
             place(&mut set.panels, o, p, |x| x.number)?;
             match o {
@@ -421,6 +431,7 @@ fn duplicate_panel(set: &mut Settings, keys: &mut Keys, id: u32) -> Result<u32, 
     let mut p = set.panel(id).cloned().ok_or("no such panel")?;
     p.number = (1..).find(|n| set.panel(*n).is_none()).unwrap_or(1);
     p.port = 0;
+    p.remote.clear();
     keys.copy(id, p.number);
     let n = p.number;
     set.panels.push(p);
@@ -558,6 +569,21 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_panel_keeps_its_address() {
+        let (mut s, mut k) = start();
+        let put = |s: &mut Settings, k: &mut Keys, v: Value| put_item(s, k, "panels", Some("1"), v).map(|_| s.panel(1).unwrap().remote.clone());
+        let a = put(&mut s, &mut k, json!({ "number": 1, "away": true })).unwrap();
+        assert_eq!(a.len(), 16);
+        // Ce qu'on envoie ne choisit jamais l'adresse.
+        assert_eq!(put(&mut s, &mut k, json!({ "number": 1, "name": "X", "remote": "moi" })).unwrap(), a);
+        assert_eq!(put(&mut s, &mut k, json!({ "number": 1, "away": true })).unwrap(), a);
+        let n = duplicate_panel(&mut s, &mut k, 1).unwrap();
+        assert_eq!(s.panel(n).unwrap().remote, "");
+        assert_eq!(put(&mut s, &mut k, json!({ "number": 1, "away": false })).unwrap(), "");
+        assert_ne!(put(&mut s, &mut k, json!({ "number": 1, "away": true })).unwrap(), a);
+    }
+
+    #[test]
     fn a_panel_is_duplicated_without_its_port() {
         let (mut s, mut k) = start();
         assert_eq!(duplicate_panel(&mut s, &mut k, 1).unwrap(), 3);
@@ -601,6 +627,7 @@ mod tests {
             write: Default::default(),
             mxl: Default::default(),
             failed: Default::default(),
+            remotes: Default::default(),
         };
         (Arc::new(app), dir)
     }
@@ -617,7 +644,7 @@ mod tests {
         if let Some(l) = rights {
             r = r.header("x-strata-rights", l.join(","));
         }
-        let app = routes().merge(crate::api::routes()).with_state(s.clone());
+        let app = routes().merge(crate::api::routes()).merge(crate::remote::routes()).with_state(s.clone());
         let res = app.oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
         let code = res.status().as_u16();
         let b = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
@@ -629,7 +656,7 @@ mod tests {
     fn rights_of_the_code_are_the_declared_ones() {
         let fiche = declared();
         let mut used = std::collections::BTreeSet::new();
-        for src in [include_str!("api.rs"), include_str!("setup.rs"), include_str!("strata.rs"), include_str!("main.rs")] {
+        for src in [include_str!("api.rs"), include_str!("setup.rs"), include_str!("remote.rs"), include_str!("strata.rs"), include_str!("main.rs")] {
             let code = src.split("#[cfg(test)]\nmod tests").next().unwrap();
             for x in code.split("\"intercom.").skip(1) {
                 let id = format!("intercom.{}", x.split('"').next().unwrap());
@@ -660,6 +687,9 @@ mod tests {
             (routing, "PUT", "/api/config/link", link(2, "port:101")),
             (panels, "POST", "/api/config/panels", json!({ "number": 50 })),
             (panels, "PUT", "/api/config/panels/50", json!({ "number": 51 })),
+            (panels, "PUT", "/api/config/panels/51", json!({ "number": 51, "away": true })),
+            (panels, "POST", "/api/panels/51/remote/renew", Value::Null),
+            (panels, "POST", "/api/panels/51/remote/cut", Value::Null),
             (panels, "POST", "/api/config/panels/51/duplicate", Value::Null),
             (panels, "DELETE", "/api/config/panels/51", Value::Null),
             (lines, "POST", "/api/config/partylines", json!({ "alias": "PL 9" })),

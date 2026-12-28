@@ -11,6 +11,7 @@ mod engine;
 mod hub;
 mod mix;
 mod pace;
+mod remote;
 mod routing;
 mod rt;
 mod setup;
@@ -52,6 +53,8 @@ pub struct App {
     mxl: Mutex<Option<Arc<Mxl>>>,
     /// Le domaine MXL déjà essayé sans succès.
     failed: Mutex<Option<String>>,
+    /// Les panels ouverts à distance.
+    pub remotes: remote::Remotes,
 }
 
 impl App {
@@ -125,7 +128,11 @@ struct Web;
 
 /// L'interface : les fichiers construits (`web/dist`), `index.html` pour toute autre adresse.
 async fn web(uri: Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
+    file(uri.path().trim_start_matches('/'))
+}
+
+/// Un fichier construit ; `index.html` s'il n'existe pas.
+pub fn file(path: &str) -> Response {
     let (file, path) = match Web::get(path) {
         Some(f) if !path.is_empty() => (f, path.to_string()),
         _ => match Web::get("index.html") {
@@ -194,6 +201,7 @@ async fn main() {
         write: Mutex::new(()),
         mxl: Mutex::new(None),
         failed: Mutex::new(None),
+        remotes: Default::default(),
     });
     tracing::info!("Strata Intercom {} on {bind}, Core {core_url}", env!("CARGO_PKG_VERSION"));
     {
@@ -214,12 +222,18 @@ async fn main() {
             })
             .expect("outputs thread");
     }
+    {
+        // L'adresse des panels à distance : celle de Strata Gate, dite par le Core.
+        let a = app.clone();
+        std::thread::Builder::new().name("intercom-gate".into()).spawn(move || remote::follow(a)).expect("gate thread");
+    }
     let router = Router::new()
         .route("/strata/access", get(access))
         .route("/api/me", get(me))
         .merge(strata::routes())
         .merge(api::routes())
         .merge(setup::routes())
+        .merge(remote::routes())
         .fallback(web)
         .with_state(app.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {
@@ -236,6 +250,6 @@ async fn main() {
             _ = tokio::signal::ctrl_c() => {}
         }
     };
-    let _ = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+    let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown).await;
     tracing::info!("Strata Intercom stopped");
 }

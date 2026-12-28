@@ -4,8 +4,8 @@
 // le Core (Routage).
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { Copy, Headphones, LayoutGrid, Mic, Plus, SlidersHorizontal, Trash2, User, Users, X } from 'lucide-react';
-import { Dropdown, Empty, Field, Modal, TextInput, confirmDialog, openContextMenu, type DropOption } from '@strata/ui';
+import { Copy, Headphones, LayoutGrid, Mic, PhoneOff, Plus, RefreshCw, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, User, Users, X } from 'lucide-react';
+import { Dropdown, Empty, Field, Modal, Switch, TextInput, confirmDialog, openContextMenu, toast, type DropOption } from '@strata/ui';
 import { api } from './api';
 import { KeyEditor } from './KeyEditor';
 import { KeysEditor, PageTabs } from './Keys';
@@ -311,9 +311,10 @@ type Whom = 'all' | 'user' | 'group';
 const people = (l: { id: string; name: string }[], id: string): DropOption[] => [...l.map((x) => ({ value: x.id, label: x.name })), ...(id && !l.some((x) => x.id === id) ? [{ value: id, label: id }] : [])];
 
 function PanelEditor({ c, p, ...rest }: { c: Config; p: PanelDef | null; onClose: () => void; reload: () => void }) {
-  const [v, set] = useState<PanelDef>(p ?? { number: free(c.panels, 1), name: '', port: 0, user: '', group: '', keys: 0, edit: false, open: [], uses: 0 });
+  const [v, set] = useState<PanelDef>(p ?? { number: free(c.panels, 1), name: '', port: 0, user: '', group: '', remote: null, away: null, keys: 0, edit: false, open: [], uses: 0 });
   const [whom, setWhom] = useState<Whom>(v.user ? 'user' : v.group ? 'group' : 'all');
-  const body = { number: v.number, name: v.name, port: v.port, user: whom === 'user' ? v.user : '', group: whom === 'group' ? v.group : '' };
+  const [away, setAway] = useState(!!p?.remote);
+  const body = { away, number: v.number, name: v.name, port: v.port, user: whom === 'user' ? v.user : '', group: whom === 'group' ? v.group : '' };
   const ok = v.number > 0 && (whom === 'all' || !!(whom === 'user' ? v.user : v.group));
   return (
     <Editor title={p ? `Panel ${two(p.number)}` : 'Panel'} what="panels" id={p?.number ?? null} body={body} ok={ok} onRemove={p ? () => remove('panels', p.number, `le panel ${two(p.number)}`, p.keys + p.uses, rest.reload) : undefined} {...rest}>
@@ -339,8 +340,52 @@ function PanelEditor({ c, p, ...rest }: { c: Config; p: PanelDef | null; onClose
           {whom === 'group' && <Dropdown value={v.group} placeholder="—" options={people(c.groups, v.group)} onChange={(group) => set({ ...v, group })} />}
         </div>
       </Field>
+      <Field label="À distance" group>
+        <Switch checked={away} onChange={setAway} />
+      </Field>
+      {away && <Remote c={c} p={p} reload={rest.reload} />}
     </Editor>
   );
+}
+
+/** Son adresse de dehors : la même tant qu'on n'en demande pas une autre. */
+function Remote({ c, p, reload }: { c: Config; p: PanelDef | null; reload: () => void }) {
+  const renew = async () => {
+    const ok = await confirmDialog({ title: 'Changer l’adresse ?', message: 'L’ancienne ne marchera plus.', confirm: 'Changer', danger: true });
+    if (ok && (await attempt(() => api('POST', `/api/panels/${p?.number}/remote/renew`)))) reload();
+  };
+  return (
+    <>
+      {p?.remote && (
+        <div className="ic-url">
+          <code>{remoteUrl(c, p.remote).replace(/^https?:\/\//, '')}</code>
+          <button type="button" className="ic-x" title="Copier" aria-label="Copier" onClick={() => void copyUrl(remoteUrl(c, p.remote!))}>
+            <Copy size={14} />
+          </button>
+          <button type="button" className="ic-x" title="Changer l’adresse" aria-label="Changer l’adresse" onClick={() => void renew()}>
+            <RefreshCw size={14} />
+          </button>
+        </div>
+      )}
+      {!c.gate?.connected && (
+        <p className="ic-warn">
+          <TriangleAlert size={14} />
+          {c.gate ? 'Gate n’est pas relié' : 'Sans Strata Gate, sur le réseau local seulement'}
+        </p>
+      )}
+    </>
+  );
+}
+
+const remoteUrl = (c: Config, path: string) => (c.gate?.url ?? location.origin).replace(/\/$/, '') + path;
+
+async function copyUrl(url: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Adresse copiée');
+  } catch {
+    toast('Copie refusée par le navigateur', 'error');
+  }
 }
 
 function Pour({ c, p }: { c: Config; p: PanelDef }) {
@@ -361,6 +406,10 @@ export function PanelsPage() {
   if (!c) return null;
   if (keys !== null) return <KeysPage only={keys} onBack={() => (setKeys(null), reload())} />;
   const now = typeof edit === 'number' ? c.panels.find((p) => p.number === edit) : null;
+  const cut = async (p: PanelDef) => {
+    const ok = await confirmDialog({ title: `Couper ${p.name || `le panel ${two(p.number)}`} ?`, message: 'Seulement la personne à distance.', confirm: 'Couper', danger: true });
+    if (ok && (await attempt(() => api('POST', `/api/panels/${p.number}/remote/cut`)))) reload();
+  };
   const duplicate = async (n: number) => {
     let to = 0;
     if (!(await attempt(async () => (to = (await api<{ number: number }>('POST', `/api/config/panels/${n}/duplicate`)).number)))) return;
@@ -393,6 +442,16 @@ export function PanelsPage() {
             </td>
             <td>
               <span className="ic-acts">
+                {p.away !== null && (
+                  <Act title="Couper à distance" onClick={() => void cut(p)}>
+                    <PhoneOff size={15} />
+                  </Act>
+                )}
+                {p.remote && (
+                  <Act title="Copier l’adresse à distance" onClick={() => void copyUrl(remoteUrl(c, p.remote!))}>
+                    <Smartphone size={15} />
+                  </Act>
+                )}
                 {p.edit && (
                   <Act title="Touches" onClick={() => setKeys(p.number)}>
                     <LayoutGrid size={15} />
